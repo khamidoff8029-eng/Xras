@@ -812,9 +812,16 @@ async def seed():
     ]
     await db.customers.insert_many(custs)
 
+    kahve_pw = os.environ.get("SEED_KAHVE_PASSWORD")
+    mavi_pw = os.environ.get("SEED_MAVI_PASSWORD")
+    if not kahve_pw or not mavi_pw:
+        logger.warning("Seed manager passwords not set in env; generating random credentials")
+    kahve_pw = kahve_pw or secrets.token_urlsafe(16)
+    mavi_pw = mavi_pw or secrets.token_urlsafe(16)
+
     await db.users.insert_many([
-        {"id": "u_ahmet", "email": "ahmet@kahvedunyasi.com", "name": "Ahmet Yıldız", "password_hash": hash_password("Kahve2026!"), "role": "manager", "customer_id": "c_kahve", "active": True, "created_at": now_iso()},
-        {"id": "u_ceren", "email": "ceren@mavi.com", "name": "Ceren Aksoy", "password_hash": hash_password("Mavi2026!"), "role": "manager", "customer_id": "c_mavi", "active": True, "created_at": now_iso()},
+        {"id": "u_ahmet", "email": "ahmet@kahvedunyasi.com", "name": "Ahmet Yıldız", "password_hash": hash_password(kahve_pw), "role": "manager", "customer_id": "c_kahve", "active": True, "created_at": now_iso()},
+        {"id": "u_ceren", "email": "ceren@mavi.com", "name": "Ceren Aksoy", "password_hash": hash_password(mavi_pw), "role": "manager", "customer_id": "c_mavi", "active": True, "created_at": now_iso()},
     ])
 
     branches = [
