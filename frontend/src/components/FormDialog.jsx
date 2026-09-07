@@ -68,6 +68,14 @@ export function FormDialog({ open, onOpenChange, title, fields, initial = {}, on
                     </label>
                   ))}
                 </div>
+              ) : f.type === "file" ? (
+                <Input
+                  type="file"
+                  accept={f.accept || "audio/*"}
+                  onChange={(e) => set(f.key, e.target.files?.[0] || null)}
+                  data-testid={`${testid}-field-${f.key}`}
+                  className="cursor-pointer"
+                />
               ) : (
                 <Input
                   type={f.type || "text"}

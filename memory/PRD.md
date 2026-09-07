@@ -23,10 +23,16 @@ Web-based management dashboard "Xras": centralized music & announcement manageme
 - Seed data: 4 customers, 2 managers, 8 branches, 8 devices, 8 tracks, 5 playlists, 4 announcements, 4 schedules
 - Test results: 29/29 backend pytest (iteration_2 fixed lockout + ordering bugs), frontend flows 100%
 
+## Implemented (June 2026 — audio + heartbeat iteration)
+- Real audio upload: POST /api/tracks/upload (multipart), POST /api/announcements/{id}/audio; MP3/WAV/M4A/OGG/AAC, 25MB limit, validation
+- Emergent object storage (objstore) with path xras/audio/{customer_id}/{uuid}.{ext}; files collection in MongoDB with is_deleted soft-delete (storage has no delete API)
+- Tenant-scoped streaming: GET /api/audio/track/{id}, /api/audio/announcement/{id} — Bearer (XRAS any, manager own customer) or X-Device-Key (device's customer only); ?auth= query param supported
+- Device offline detection: OFFLINE_AFTER=120s (env DEVICE_OFFLINE_SECONDS); lazy recompute + persist on /api/devices and /api/dashboard/summary; heartbeat resumes online
+- Player API: playlist tracks include stream_url; announcements include stream_url + active schedules (start/end/days/date)
+- Frontend: track upload dialog w/ file input, tracks library section, real audio preview (blob fetch + Audio element) on Music + Announcements pages
+
 ## Backlog
-- **P0**: Windows desktop Player app (consume /api/player/* with api_key, heartbeat loop, local playback)
-- **P1**: Real audio file upload/storage for tracks & announcements; TTS for message_text
-- **P1**: Device offline auto-detection (heartbeat staleness sweeper → status=offline)
-- **P1**: Token refresh flow (currently 24h access token, re-login on expiry)
-- **P2**: Pagination on list endpoints; audit log; server.py modularization (routers/models/seed split)
-- **P2**: Password reset flow (forgot/reset), email notifications
+- **P0**: Windows desktop Player app (store api_key, heartbeat loop, GET config/playlist/announcements, stream via /api/audio/* with X-Device-Key)
+- **P1**: Token refresh flow; password reset emails
+- **P1**: TTS generation for announcement message_text when no audio file
+- **P2**: Pagination, audit log, server.py modularization, storage quota monitoring

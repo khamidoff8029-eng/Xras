@@ -7,6 +7,7 @@ import { Input } from "../components/ui/input";
 import { Plus, Play, Search, Music4, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
+import { AudioPreviewButton } from "../components/AudioPreview";
 
 export default function Music() {
   const [playlists, setPlaylists] = useState([]);
@@ -47,8 +48,29 @@ export default function Music() {
 
   const submitTrack = async (form) => {
     try {
-      await api.post("/tracks", { title: form.title, artist: form.artist || "", duration: form.duration || "0:00" });
+      if (form.audio_file) {
+        const fd = new FormData();
+        fd.append("file", form.audio_file);
+        fd.append("title", form.title || "");
+        fd.append("artist", form.artist || "");
+        fd.append("duration", form.duration || "0:00");
+        await api.post("/tracks/upload", fd);
+      } else {
+        await api.post("/tracks", { title: form.title, artist: form.artist || "", duration: form.duration || "0:00" });
+      }
       toast.success("Parça eklendi");
+      const r = await api.get("/tracks");
+      setTracks(r.data);
+    } catch (e) {
+      toast.error(errMsg(e));
+      throw e;
+    }
+  };
+
+  const removeTrack = async (t) => {
+    try {
+      await api.delete(`/tracks/${t.id}`);
+      toast.success(`${t.title} silindi`);
       const r = await api.get("/tracks");
       setTracks(r.data);
     } catch (e) {
@@ -192,6 +214,47 @@ export default function Music() {
         testid="playlist-form-dialog"
       />
 
+      {/* Tracks library */}
+      <Card className="bg-white border-slate-200/80 shadow-sm overflow-hidden" data-testid="tracks-library">
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+          <h2 className="font-display text-lg font-semibold text-slate-900">Parça Kütüphanesi</h2>
+          <div className="text-xs text-slate-500 font-mono uppercase tracking-widest">{tracks.length} parça</div>
+        </div>
+        <div className="divide-y divide-slate-100">
+          {tracks.map((t) => (
+            <div key={t.id} className="flex items-center justify-between px-4 py-3 hover:bg-[#FAF9F6]" data-testid={`track-row-${t.id}`}>
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-[#0F172A] text-[#C5A059] flex items-center justify-center shrink-0">
+                  <Music4 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900 truncate">{t.title}</div>
+                  <div className="text-xs text-slate-500 truncate">
+                    {t.artist || "—"} · {t.duration || "0:00"}
+                    {t.has_file ? ` · ${(t.original_filename || "").slice(0, 30)}` : " · dosya yok"}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {t.has_file && <AudioPreviewButton url={`/audio/track/${t.id}`} testid={`track-preview-${t.id}`} />}
+                <ConfirmDelete
+                  testid={`track-delete-${t.id}`}
+                  title="Parçayı sil?"
+                  desc={`${t.title} ve ses dosyası silinecek, çalma listelerinden kaldırılacak.`}
+                  onConfirm={() => removeTrack(t)}
+                  trigger={
+                    <Button variant="ghost" size="icon" className="h-8 w-8" data-testid={`track-delete-btn-${t.id}`}>
+                      <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                    </Button>
+                  }
+                />
+              </div>
+            </div>
+          ))}
+          {tracks.length === 0 && <div className="px-4 py-8 text-center text-sm text-slate-400">Henüz parça yok</div>}
+        </div>
+      </Card>
+
       <FormDialog
         open={trackDlg}
         onOpenChange={setTrackDlg}
@@ -200,6 +263,7 @@ export default function Music() {
           { key: "title", label: "Parça Adı" },
           { key: "artist", label: "Sanatçı" },
           { key: "duration", label: "Süre", placeholder: "3:45" },
+          { key: "audio_file", label: "Ses Dosyası (MP3, WAV, M4A — maks 25MB)", type: "file" },
         ]}
         initial={{}}
         onSubmit={submitTrack}

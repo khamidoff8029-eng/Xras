@@ -392,3 +392,274 @@ class TestZBruteForce:
             codes.append(r.status_code)
         # After 5 failures, subsequent should hit 429
         assert 429 in codes, f"Expected 429 in {codes}"
+
+
+# ==================== NEW: audio upload / streaming / offline detection ====================
+
+import io
+import math
+import struct
+
+
+def _make_wav(seconds: float = 0.2, freq: int = 440, rate: int = 8000) -> bytes:
+    """Generate a tiny mono 16-bit PCM WAV in-memory."""
+    n = int(rate * seconds)
+    samples = bytearray()
+    for i in range(n):
+        v = int(32767 * 0.2 * math.sin(2 * math.pi * freq * i / rate))
+        samples += struct.pack("<h", v)
+    data_size = len(samples)
+    header = b"RIFF" + struct.pack("<I", 36 + data_size) + b"WAVE"
+    header += b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+    header += b"data" + struct.pack("<I", data_size)
+    return bytes(header + samples)
+
+
+class TestAudioUpload:
+    def test_upload_track_and_list_has_file(self, kahve_token):
+        wav = _make_wav()
+        files = {"file": ("TEST_song.wav", wav, "audio/wav")}
+        data = {"title": "TEST_uploaded", "artist": "TEST_artist", "duration": "0:01"}
+        r = requests.post(f"{API}/tracks/upload",
+                          headers={"Authorization": f"Bearer {kahve_token}"},
+                          files=files, data=data, timeout=60)
+        assert r.status_code == 201, r.text
+        j = r.json()
+        assert j["has_file"] is True
+        assert j["storage_path"]
+        assert j["original_filename"] == "TEST_song.wav"
+        assert j["size"] == len(wav)
+        tid = j["id"]
+        # visible in list
+        rl = requests.get(f"{API}/tracks", headers=_h(kahve_token), timeout=10)
+        row = [t for t in rl.json() if t["id"] == tid][0]
+        assert row.get("has_file") is True
+        # cleanup
+        requests.delete(f"{API}/tracks/{tid}", headers=_h(kahve_token), timeout=10)
+
+    def test_upload_rejects_bad_extension(self, kahve_token):
+        files = {"file": ("bad.txt", b"hello", "text/plain")}
+        r = requests.post(f"{API}/tracks/upload",
+                          headers={"Authorization": f"Bearer {kahve_token}"},
+                          files=files, data={"title": "TEST"}, timeout=15)
+        assert r.status_code == 400
+
+    def test_upload_rejects_empty(self, kahve_token):
+        files = {"file": ("empty.wav", b"", "audio/wav")}
+        r = requests.post(f"{API}/tracks/upload",
+                          headers={"Authorization": f"Bearer {kahve_token}"},
+                          files=files, data={"title": "TEST"}, timeout=15)
+        assert r.status_code == 400
+
+    def test_upload_rejects_oversize(self, kahve_token):
+        big = b"\x00" * (25 * 1024 * 1024 + 10)
+        files = {"file": ("huge.wav", big, "audio/wav")}
+        r = requests.post(f"{API}/tracks/upload",
+                          headers={"Authorization": f"Bearer {kahve_token}"},
+                          files=files, data={"title": "TEST"}, timeout=120)
+        assert r.status_code == 400
+
+
+class TestAudioStreamingAuth:
+    def test_track_streaming_matrix(self, admin_token, kahve_token, mavi_token):
+        wav = _make_wav()
+        r = requests.post(f"{API}/tracks/upload",
+                          headers={"Authorization": f"Bearer {kahve_token}"},
+                          files={"file": ("TEST.wav", wav, "audio/wav")},
+                          data={"title": "TEST_stream"}, timeout=60)
+        assert r.status_code == 201
+        tid = r.json()["id"]
+        try:
+            # owner ok
+            r_own = requests.get(f"{API}/audio/track/{tid}", headers=_h(kahve_token), timeout=30)
+            assert r_own.status_code == 200
+            assert r_own.content == wav
+            # other tenant -> 404
+            r_other = requests.get(f"{API}/audio/track/{tid}", headers=_h(mavi_token), timeout=15)
+            assert r_other.status_code == 404
+            # no auth -> 401
+            r_no = requests.get(f"{API}/audio/track/{tid}", timeout=15)
+            assert r_no.status_code == 401
+            # xras admin -> 200
+            r_adm = requests.get(f"{API}/audio/track/{tid}", headers=_h(admin_token), timeout=30)
+            assert r_adm.status_code == 200
+            # query-param auth -> 200
+            r_qp = requests.get(f"{API}/audio/track/{tid}?auth={kahve_token}", timeout=30)
+            assert r_qp.status_code == 200
+        finally:
+            requests.delete(f"{API}/tracks/{tid}", headers=_h(kahve_token), timeout=10)
+
+    def test_delete_track_removes_stream(self, kahve_token):
+        r = requests.post(f"{API}/tracks/upload",
+                          headers={"Authorization": f"Bearer {kahve_token}"},
+                          files={"file": ("TEST.wav", _make_wav(), "audio/wav")},
+                          data={"title": "TEST_del"}, timeout=60)
+        tid = r.json()["id"]
+        rd = requests.delete(f"{API}/tracks/{tid}", headers=_h(kahve_token), timeout=10)
+        assert rd.status_code == 200
+        r2 = requests.get(f"{API}/audio/track/{tid}", headers=_h(kahve_token), timeout=15)
+        assert r2.status_code == 404
+
+
+class TestDeviceAudioKey:
+    def test_device_key_access(self, kahve_token, mavi_token):
+        # upload track for kahve
+        r = requests.post(f"{API}/tracks/upload",
+                          headers={"Authorization": f"Bearer {kahve_token}"},
+                          files={"file": ("TEST.wav", _make_wav(), "audio/wav")},
+                          data={"title": "TEST_dev_stream"}, timeout=60)
+        tid = r.json()["id"]
+        # create+activate kahve device
+        d = requests.post(f"{API}/devices", headers=_h(kahve_token),
+                          json={"name": "TEST_audio_dev"}, timeout=10).json()
+        did = d["id"]; kkey = d["api_key"]
+        requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
+                       json={"activated": True}, timeout=10)
+        # non-activated device -> upload mavi device (activated=False by default)
+        m = requests.post(f"{API}/devices", headers=_h(mavi_token),
+                          json={"name": "TEST_mavi_dev"}, timeout=10).json()
+        mkey = m["api_key"]
+        try:
+            # activated same-tenant -> 200
+            r_ok = requests.get(f"{API}/audio/track/{tid}", headers={"X-Device-Key": kkey}, timeout=30)
+            assert r_ok.status_code == 200
+            # non-activated device -> 401
+            r_na = requests.get(f"{API}/audio/track/{tid}", headers={"X-Device-Key": mkey}, timeout=15)
+            assert r_na.status_code == 401
+            # activate mavi device, then cross tenant -> 404
+            requests.patch(f"{API}/devices/{m['id']}", headers=_h(mavi_token),
+                           json={"activated": True}, timeout=10)
+            r_ct = requests.get(f"{API}/audio/track/{tid}", headers={"X-Device-Key": mkey}, timeout=15)
+            assert r_ct.status_code == 404
+        finally:
+            requests.delete(f"{API}/devices/{did}", headers=_h(kahve_token), timeout=10)
+            requests.delete(f"{API}/devices/{m['id']}", headers=_h(mavi_token), timeout=10)
+            requests.delete(f"{API}/tracks/{tid}", headers=_h(kahve_token), timeout=10)
+
+
+class TestAnnouncementAudio:
+    def test_announcement_audio_lifecycle(self, kahve_token, mavi_token):
+        # create announcement
+        a = requests.post(f"{API}/announcements", headers=_h(kahve_token),
+                          json={"name": "TEST_ann_audio"}, timeout=10).json()
+        aid = a["id"]
+        try:
+            # attach audio
+            r = requests.post(f"{API}/announcements/{aid}/audio",
+                              headers={"Authorization": f"Bearer {kahve_token}"},
+                              files={"file": ("v1.wav", _make_wav(), "audio/wav")}, timeout=60)
+            assert r.status_code == 200
+            assert r.json().get("has_file") is True
+            path1 = r.json()["storage_path"]
+            # owner stream
+            r_st = requests.get(f"{API}/audio/announcement/{aid}", headers=_h(kahve_token), timeout=30)
+            assert r_st.status_code == 200
+            # other tenant -> 404
+            r_ct = requests.get(f"{API}/audio/announcement/{aid}", headers=_h(mavi_token), timeout=15)
+            assert r_ct.status_code == 404
+            # replace with second upload; old file record must be soft-deleted
+            r2 = requests.post(f"{API}/announcements/{aid}/audio",
+                               headers={"Authorization": f"Bearer {kahve_token}"},
+                               files={"file": ("v2.wav", _make_wav(seconds=0.3), "audio/wav")}, timeout=60)
+            assert r2.status_code == 200
+            path2 = r2.json()["storage_path"]
+            assert path2 != path1
+        finally:
+            rd = requests.delete(f"{API}/announcements/{aid}", headers=_h(kahve_token), timeout=10)
+            assert rd.status_code == 200
+
+
+class TestPlayerStreamUrls:
+    def test_playlist_and_announcement_stream_urls(self, kahve_token):
+        # upload two tracks (one with file, one without)
+        r1 = requests.post(f"{API}/tracks/upload",
+                           headers={"Authorization": f"Bearer {kahve_token}"},
+                           files={"file": ("TEST.wav", _make_wav(), "audio/wav")},
+                           data={"title": "TEST_pl_with"}, timeout=60)
+        tid_with = r1.json()["id"]
+        r2 = requests.post(f"{API}/tracks", headers=_h(kahve_token),
+                           json={"title": "TEST_pl_without"}, timeout=10)
+        tid_without = r2.json()["id"]
+        # create playlist
+        p = requests.post(f"{API}/playlists", headers=_h(kahve_token),
+                          json={"name": "TEST_pl_stream", "track_ids": [tid_with, tid_without]},
+                          timeout=10).json()
+        pid = p["id"]
+        # create+activate device
+        d = requests.post(f"{API}/devices", headers=_h(kahve_token),
+                          json={"name": "TEST_stream_dev"}, timeout=10).json()
+        did = d["id"]; key = d["api_key"]
+        requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
+                       json={"activated": True, "current_playlist_id": pid}, timeout=10)
+        # announcement with audio + schedule
+        ann = requests.post(f"{API}/announcements", headers=_h(kahve_token),
+                            json={"name": "TEST_pann"}, timeout=10).json()
+        aid = ann["id"]
+        requests.post(f"{API}/announcements/{aid}/audio",
+                      headers={"Authorization": f"Bearer {kahve_token}"},
+                      files={"file": ("a.wav", _make_wav(), "audio/wav")}, timeout=60)
+        sch = requests.post(f"{API}/schedules", headers=_h(kahve_token),
+                            json={"title": "TEST_sched", "type": "announcement", "ref_id": aid,
+                                  "start_time": "08:00", "end_time": "09:00", "days": ["Pzt"]},
+                            timeout=10).json()
+        sid = sch["id"]
+        try:
+            rp = requests.get(f"{API}/player/playlist", headers={"X-Device-Key": key}, timeout=15)
+            assert rp.status_code == 200
+            tracks = rp.json()["tracks"]
+            by_id = {t["id"]: t for t in tracks}
+            assert by_id[tid_with]["stream_url"] == f"/api/audio/track/{tid_with}"
+            assert by_id[tid_without]["stream_url"] is None
+            ra = requests.get(f"{API}/player/announcements", headers={"X-Device-Key": key}, timeout=15)
+            assert ra.status_code == 200
+            ann_row = [a for a in ra.json()["announcements"] if a["id"] == aid][0]
+            assert ann_row["stream_url"] == f"/api/audio/announcement/{aid}"
+            assert isinstance(ann_row.get("schedules"), list)
+            assert any(s.get("start_time") == "08:00" for s in ann_row["schedules"])
+        finally:
+            requests.delete(f"{API}/schedules/{sid}", headers=_h(kahve_token), timeout=10)
+            requests.delete(f"{API}/announcements/{aid}", headers=_h(kahve_token), timeout=10)
+            requests.delete(f"{API}/devices/{did}", headers=_h(kahve_token), timeout=10)
+            requests.delete(f"{API}/playlists/{pid}", headers=_h(kahve_token), timeout=10)
+            requests.delete(f"{API}/tracks/{tid_with}", headers=_h(kahve_token), timeout=10)
+            requests.delete(f"{API}/tracks/{tid_without}", headers=_h(kahve_token), timeout=10)
+
+
+class TestDeviceOfflineDetection:
+    """Long test (~130s) validating auto-offline flip."""
+    def test_heartbeat_offline_cycle(self, kahve_token):
+        d = requests.post(f"{API}/devices", headers=_h(kahve_token),
+                          json={"name": "TEST_offline_dev"}, timeout=10).json()
+        did = d["id"]; key = d["api_key"]
+        requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
+                       json={"activated": True}, timeout=10)
+        try:
+            # heartbeat -> online
+            rh = requests.post(f"{API}/player/heartbeat",
+                               headers={"X-Device-Key": key, "Content-Type": "application/json"},
+                               json={"ip": "1.2.3.4", "version": "1.0"}, timeout=10)
+            assert rh.status_code == 200
+            lst = requests.get(f"{API}/devices", headers=_h(kahve_token), timeout=10).json()
+            row = [x for x in lst if x["id"] == did][0]
+            assert row["status"] == "online"
+            assert row.get("last_seen")
+            # summary shows online
+            sm = requests.get(f"{API}/dashboard/summary", headers=_h(kahve_token), timeout=10).json()
+            online_before = sm["online_devices"]
+            # wait > OFFLINE_AFTER (120s)
+            time.sleep(130)
+            lst2 = requests.get(f"{API}/devices", headers=_h(kahve_token), timeout=10).json()
+            row2 = [x for x in lst2 if x["id"] == did][0]
+            assert row2["status"] == "offline", f"expected offline after wait, got {row2['status']}"
+            sm2 = requests.get(f"{API}/dashboard/summary", headers=_h(kahve_token), timeout=10).json()
+            assert sm2["online_devices"] <= online_before
+            # heartbeat again -> back online
+            rh2 = requests.post(f"{API}/player/heartbeat",
+                                headers={"X-Device-Key": key, "Content-Type": "application/json"},
+                                json={"ip": "1.2.3.4", "version": "1.0"}, timeout=10)
+            assert rh2.status_code == 200
+            lst3 = requests.get(f"{API}/devices", headers=_h(kahve_token), timeout=10).json()
+            row3 = [x for x in lst3 if x["id"] == did][0]
+            assert row3["status"] == "online"
+        finally:
+            requests.delete(f"{API}/devices/{did}", headers=_h(kahve_token), timeout=10)

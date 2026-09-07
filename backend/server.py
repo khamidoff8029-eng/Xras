@@ -1,11 +1,13 @@
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Response
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
+import uuid
+import requests
 import bcrypt
 import jwt
 import secrets
@@ -35,6 +37,90 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 def get_jwt_secret() -> str:
     return os.environ["JWT_SECRET"]
+
+# ---------- object storage ----------
+STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
+STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
+EMERGENT_KEY = os.environ.get("EMERGENT_LLM_KEY")
+APP_NAME = "xras"
+storage_key = None
+
+def init_storage(force: bool = False):
+    global storage_key
+    if storage_key and not force:
+        return storage_key
+    resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_KEY}, timeout=30)
+    resp.raise_for_status()
+    storage_key = resp.json()["storage_key"]
+    return storage_key
+
+def put_object(path: str, data: bytes, content_type: str) -> dict:
+    key = init_storage()
+    resp = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key, "Content-Type": content_type}, data=data, timeout=120)
+    if resp.status_code == 404:
+        key = init_storage(force=True)
+        resp = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key, "Content-Type": content_type}, data=data, timeout=120)
+    resp.raise_for_status()
+    return resp.json()
+
+def get_object(path: str):
+    key = init_storage()
+    resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
+    if resp.status_code == 404:
+        key = init_storage(force=True)
+        resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
+    resp.raise_for_status()
+    return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
+
+ALLOWED_AUDIO_EXT = {"mp3", "wav", "m4a", "ogg", "aac"}
+AUDIO_MIME = {"mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4", "ogg": "audio/ogg", "aac": "audio/aac"}
+MAX_AUDIO_BYTES = 25 * 1024 * 1024
+
+async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str, owner_id: str) -> dict:
+    name = file.filename or ""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext not in ALLOWED_AUDIO_EXT:
+        raise HTTPException(status_code=400, detail="Desteklenmeyen dosya türü. MP3, WAV, M4A, OGG, AAC desteklenir.")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Dosya boş")
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=400, detail="Dosya 25MB sınırını aşıyor")
+    path = f"{APP_NAME}/audio/{customer_id}/{uuid.uuid4().hex}.{ext}"
+    result = put_object(path, data, AUDIO_MIME[ext])
+    fdoc = {
+        "id": secrets.token_hex(8), "storage_path": result["path"], "customer_id": customer_id,
+        "owner_type": owner_type, "owner_id": owner_id, "original_filename": name,
+        "content_type": AUDIO_MIME[ext], "size": result["size"], "is_deleted": False, "created_at": now_iso(),
+    }
+    await db.files.insert_one(fdoc)
+    return {
+        "storage_path": result["path"], "original_filename": name,
+        "content_type": AUDIO_MIME[ext], "size": result["size"], "has_file": True,
+    }
+
+# ---------- device status ----------
+OFFLINE_AFTER = int(os.environ.get("DEVICE_OFFLINE_SECONDS", "120"))
+
+def effective_status(d: dict) -> str:
+    if d.get("status") == "online":
+        last = d.get("last_seen")
+        if not last:
+            return "offline"
+        try:
+            dt = datetime.fromisoformat(last)
+        except Exception:
+            return "offline"
+        if (datetime.now(timezone.utc) - dt).total_seconds() > OFFLINE_AFTER:
+            return "offline"
+    return d.get("status", "offline")
+
+async def refresh_device_statuses(query: dict):
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=OFFLINE_AFTER)).isoformat()
+    await db.devices.update_many(
+        {**query, "status": "online", "$or": [{"last_seen": {"$lt": cutoff}}, {"last_seen": None}]},
+        {"$set": {"status": "offline"}},
+    )
 
 def create_access_token(user_id: str, email: str) -> str:
     payload = {"sub": user_id, "email": email, "type": "access",
@@ -220,6 +306,7 @@ async def me(user: dict = Depends(get_current_user)):
 @api_router.get("/dashboard/summary")
 async def dashboard_summary(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
     q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    await refresh_device_statuses(q)
     cust_q = {} if user["role"] == "xras" else {"id": user["customer_id"]}
     if user["role"] == "xras" and customer_id:
         cust_q = {"id": customer_id}
@@ -350,8 +437,10 @@ async def delete_branch(bid: str, user: dict = Depends(get_current_user)):
 @api_router.get("/devices")
 async def list_devices(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
     q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    await refresh_device_statuses(q)
     devices = await db.devices.find(q, {"_id": 0, "api_key": 0}).to_list(1000)
     for d in devices:
+        d["status"] = effective_status(d)
         br = await db.branches.find_one({"id": d.get("branch_id")}, {"_id": 0, "name": 1})
         d["branch_name"] = br["name"] if br else "—"
         pl = await db.playlists.find_one({"id": d.get("current_playlist_id")}, {"_id": 0, "name": 1})
@@ -423,9 +512,30 @@ async def create_track(body: TrackIn, user: dict = Depends(get_current_user)):
     doc.pop("_id", None)
     return doc
 
+@api_router.post("/tracks/upload", status_code=201)
+async def upload_track(
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    artist: str = Form(""),
+    duration: str = Form("0:00"),
+    customer_id: str = Form(""),
+    user: dict = Depends(get_current_user),
+):
+    cid = resolve_customer_id(user, customer_id or None)
+    tid = secrets.token_hex(8)
+    meta = await save_audio_upload(file, cid, "track", tid)
+    doc = {
+        "id": tid, "customer_id": cid, "title": title or meta["original_filename"],
+        "artist": artist, "duration": duration, **meta, "created_at": now_iso(),
+    }
+    await db.tracks.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
 @api_router.delete("/tracks/{tid}")
 async def delete_track(tid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("tracks", tid, user)
+    await db.files.update_many({"owner_type": "track", "owner_id": tid}, {"$set": {"is_deleted": True}})
     await db.tracks.delete_one({"id": doc["id"]})
     await db.playlists.update_many({"customer_id": doc["customer_id"]}, {"$pull": {"track_ids": tid}})
     return {"ok": True}
@@ -489,6 +599,14 @@ async def create_announcement(body: AnnouncementIn, user: dict = Depends(get_cur
     doc.pop("_id", None)
     return doc
 
+@api_router.post("/announcements/{aid}/audio")
+async def upload_announcement_audio(aid: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("announcements", aid, user)
+    await db.files.update_many({"owner_type": "announcement", "owner_id": aid}, {"$set": {"is_deleted": True}})
+    meta = await save_audio_upload(file, doc["customer_id"], "announcement", aid)
+    await db.announcements.update_one({"id": aid}, {"$set": meta})
+    return await db.announcements.find_one({"id": aid}, {"_id": 0})
+
 @api_router.patch("/announcements/{aid}")
 async def update_announcement(aid: str, body: AnnouncementIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
@@ -500,6 +618,7 @@ async def update_announcement(aid: str, body: AnnouncementIn, user: dict = Depen
 @api_router.delete("/announcements/{aid}")
 async def delete_announcement(aid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
+    await db.files.update_many({"owner_type": "announcement", "owner_id": aid}, {"$set": {"is_deleted": True}})
     await db.announcements.delete_one({"id": doc["id"]})
     await db.schedules.delete_many({"ref_id": aid, "type": "announcement"})
     return {"ok": True}
@@ -539,6 +658,53 @@ async def delete_schedule(sid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("schedules", sid, user)
     await db.schedules.delete_one({"id": doc["id"]})
     return {"ok": True}
+
+# ---------- audio streaming ----------
+
+async def get_audio_principal(request: Request) -> dict:
+    key = request.headers.get("X-Device-Key", "")
+    if key:
+        device = await db.devices.find_one({"api_key": key}, {"_id": 0})
+        if not device or not device.get("activated"):
+            raise HTTPException(status_code=401, detail="Geçersiz cihaz anahtarı")
+        return {"kind": "device", "customer_id": device["customer_id"]}
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else request.query_params.get("auth")
+    if not token:
+        raise HTTPException(status_code=401, detail="Kimlik doğrulama gerekli")
+    try:
+        payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token")
+    user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if not user or not user.get("active", True):
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+    return {"kind": "user", "customer_id": user.get("customer_id"), "role": user["role"]}
+
+def check_audio_access(principal: dict, owner_customer_id: str):
+    if principal.get("kind") == "user" and principal.get("role") == "xras":
+        return
+    if principal.get("customer_id") != owner_customer_id:
+        raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
+
+async def stream_owner_file(collection: str, doc_id: str, owner_type: str, principal: dict):
+    doc = await db[collection].find_one({"id": doc_id}, {"_id": 0})
+    if not doc or not doc.get("storage_path"):
+        raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
+    check_audio_access(principal, doc["customer_id"])
+    frec = await db.files.find_one({"owner_type": owner_type, "owner_id": doc_id, "is_deleted": False}, {"_id": 0})
+    if not frec:
+        raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
+    data, ct = get_object(doc["storage_path"])
+    return Response(content=data, media_type=doc.get("content_type") or ct)
+
+@api_router.get("/audio/track/{tid}")
+async def stream_track(tid: str, principal: dict = Depends(get_audio_principal)):
+    return await stream_owner_file("tracks", tid, "track", principal)
+
+@api_router.get("/audio/announcement/{aid}")
+async def stream_announcement(aid: str, principal: dict = Depends(get_audio_principal)):
+    return await stream_owner_file("announcements", aid, "announcement", principal)
 
 # ---------- windows player api ----------
 
@@ -584,7 +750,11 @@ async def player_playlist(device: dict = Depends(get_device_by_key)):
     track_ids = pl.get("track_ids", [])
     tracks = await db.tracks.find({"id": {"$in": track_ids}}, {"_id": 0}).to_list(2000)
     order = {tid: i for i, tid in enumerate(track_ids)}
-    return {"playlist": pl, "tracks": sorted(tracks, key=lambda t: order.get(t["id"], 999))}
+    out = []
+    for t in sorted(tracks, key=lambda t: order.get(t["id"], 999)):
+        t["stream_url"] = f"/api/audio/track/{t['id']}" if t.get("has_file") else None
+        out.append(t)
+    return {"playlist": pl, "tracks": out}
 
 @api_router.get("/player/announcements")
 async def player_announcements(device: dict = Depends(get_device_by_key)):
@@ -595,6 +765,12 @@ async def player_announcements(device: dict = Depends(get_device_by_key)):
                  {"target_device_ids": []}, {"target_branch_ids": []}]},
         {"_id": 0},
     ).to_list(500)
+    for a in anns:
+        a["stream_url"] = f"/api/audio/announcement/{a['id']}" if a.get("has_file") else None
+        a["schedules"] = await db.schedules.find(
+            {"customer_id": device["customer_id"], "type": "announcement", "ref_id": a["id"], "active": True},
+            {"_id": 0, "start_time": 1, "end_time": 1, "days": 1, "date": 1},
+        ).to_list(50)
     return {"announcements": anns}
 
 @api_router.get("/")
@@ -705,6 +881,11 @@ async def seed():
 
 @app.on_event("startup")
 async def startup():
+    try:
+        init_storage()
+        logger.info("Object storage initialized")
+    except Exception as e:
+        logger.error(f"Storage init failed: {e}")
     await seed()
 
 app.include_router(api_router)

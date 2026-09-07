@@ -7,6 +7,7 @@ import { Input } from "../components/ui/input";
 import { Plus, Play, Search, Megaphone, Clock, MapPin, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
+import { AudioPreviewButton } from "../components/AudioPreview";
 
 const priorityLabel = (p) => (p >= 8 ? "Yüksek" : p >= 5 ? "Orta" : "Düşük");
 const priorityClass = (p) =>
@@ -43,16 +44,26 @@ export default function Announcements() {
       active: !!form.active,
     };
     try {
+      let annId;
       if (dlg.mode === "create") {
-        await api.post("/announcements", body);
+        const r = await api.post("/announcements", body);
+        annId = r.data.id;
         toast.success("Anons oluşturuldu");
       } else {
         await api.patch(`/announcements/${dlg.data.id}`, body);
+        annId = dlg.data.id;
         toast.success("Anons güncellendi");
+      }
+      if (form.audio_file) {
+        const fd = new FormData();
+        fd.append("file", form.audio_file);
+        await api.post(`/announcements/${annId}/audio`, fd);
+        toast.success("Anons sesi yüklendi");
       }
       load();
     } catch (e) {
       toast.error(errMsg(e));
+      throw e;
     }
   };
 
@@ -137,15 +148,19 @@ export default function Announcements() {
                   </span>
                 </div>
                 <div className="mt-4 pt-4 border-t border-slate-100 flex items-center justify-between">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-[#8b6f2f] hover:text-[#C5A059]"
-                    data-testid={`preview-announcement-${a.id}`}
-                    onClick={() => toast.success(`${a.name} önizleniyor`)}
-                  >
-                    <Play className="w-3.5 h-3.5 mr-1" fill="currentColor" /> Önizle
-                  </Button>
+                  {a.has_file ? (
+                    <AudioPreviewButton url={`/audio/announcement/${a.id}`} testid={`preview-announcement-${a.id}`} />
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-slate-400"
+                      data-testid={`preview-announcement-${a.id}`}
+                      onClick={() => toast.info("Bu anons için ses dosyası yüklenmemiş")}
+                    >
+                      <Play className="w-3.5 h-3.5 mr-1" /> Önizle
+                    </Button>
+                  )}
                   <div className="flex items-center gap-0.5">
                     <Button
                       variant="ghost"
@@ -199,6 +214,7 @@ export default function Announcements() {
             type: "multiselect",
             options: branches.map((b) => ({ value: b.id, label: b.name })),
           },
+          { key: "audio_file", label: "Ses Dosyası (MP3, WAV, M4A — maks 25MB)", type: "file" },
           { key: "active", label: "Aktif", type: "switch" },
         ]}
         initial={dlg.data}
