@@ -1,0 +1,210 @@
+import { useEffect, useState } from "react";
+import { api } from "../lib/api";
+import { Card } from "../components/ui/card";
+import { Button } from "../components/ui/button";
+import { Badge } from "../components/ui/badge";
+import { Input } from "../components/ui/input";
+import { Plus, Play, Search, Music4, Pencil, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
+
+export default function Music() {
+  const [playlists, setPlaylists] = useState([]);
+  const [tracks, setTracks] = useState([]);
+  const [q, setQ] = useState("");
+  const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
+  const [trackDlg, setTrackDlg] = useState(false);
+
+  const load = () => api.get("/playlists").then((r) => setPlaylists(r.data));
+  useEffect(() => {
+    load();
+    api.get("/tracks").then((r) => setTracks(r.data));
+  }, []);
+
+  const filtered = playlists.filter((p) => !q || p.name.toLowerCase().includes(q.toLowerCase()));
+
+  const submit = async (form) => {
+    const body = {
+      name: form.name,
+      genre: form.genre || "",
+      cover_hue: form.cover_hue ?? 210,
+      track_ids: form.track_ids || [],
+      active: !!form.active,
+    };
+    try {
+      if (dlg.mode === "create") {
+        await api.post("/playlists", body);
+        toast.success("Çalma listesi oluşturuldu");
+      } else {
+        await api.patch(`/playlists/${dlg.data.id}`, body);
+        toast.success("Çalma listesi güncellendi");
+      }
+      load();
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  const submitTrack = async (form) => {
+    try {
+      await api.post("/tracks", { title: form.title, artist: form.artist || "", duration: form.duration || "0:00" });
+      toast.success("Parça eklendi");
+      const r = await api.get("/tracks");
+      setTracks(r.data);
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  const remove = async (p) => {
+    try {
+      await api.delete(`/playlists/${p.id}`);
+      toast.success(`${p.name} silindi`);
+      load();
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Müzik & Çalma Listeleri</h1>
+          <p className="text-sm text-slate-500 mt-1">Şubelerinize atanan küratörlü çalma listeleri · {tracks.length} parça</p>
+        </div>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            className="border-[#C5A059]/50 text-[#8b6f2f] hover:bg-[#C5A059]/10"
+            data-testid="add-track-button"
+            onClick={() => setTrackDlg(true)}
+          >
+            <Music4 className="w-4 h-4 mr-1.5" /> Yeni Parça
+          </Button>
+          <Button
+            className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
+            data-testid="add-playlist-button"
+            onClick={() => setDlg({ open: true, mode: "create", data: { active: true, cover_hue: 210, track_ids: [] } })}
+          >
+            <Plus className="w-4 h-4 mr-1.5" /> Yeni Çalma Listesi
+          </Button>
+        </div>
+      </div>
+
+      <div className="relative w-full sm:max-w-md">
+        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <Input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Çalma listesi ara..."
+          className="pl-9 bg-white"
+          data-testid="playlists-search-input"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+        {filtered.map((p) => (
+          <Card
+            key={p.id}
+            data-testid={`playlist-card-${p.id}`}
+            className="p-5 bg-white border border-slate-200/80 shadow-sm hover:shadow-lg hover:-translate-y-0.5 transition-all duration-300 group"
+          >
+            <div
+              className="relative w-full aspect-square rounded-xl mb-4 overflow-hidden flex items-center justify-center"
+              style={{ background: `linear-gradient(135deg, hsl(${p.cover_hue}, 45%, 25%), hsl(${p.cover_hue}, 55%, 15%))` }}
+            >
+              <div className="grain-overlay" />
+              <Music4 className="w-14 h-14 text-white/40" />
+              <div className="absolute inset-0 flex items-end justify-end p-3">
+                <button
+                  data-testid={`play-playlist-${p.id}`}
+                  onClick={() => toast.success(`${p.name} tüm şubelerde çalınıyor`)}
+                  className="w-11 h-11 rounded-full bg-[#C5A059] text-white flex items-center justify-center shadow-lg shadow-[#C5A059]/40 hover:bg-[#B38F46] transition-colors translate-y-2 opacity-0 group-hover:translate-y-0 group-hover:opacity-100"
+                >
+                  <Play className="w-4 h-4 ml-0.5" fill="currentColor" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-start justify-between gap-2 mb-2">
+              <h3 className="font-display text-base font-semibold text-slate-900 leading-tight truncate">{p.name}</h3>
+              <Badge
+                className={`shrink-0 text-[10px] font-semibold border ${
+                  p.active
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                    : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                {p.active ? "Aktif" : "Pasif"}
+              </Badge>
+            </div>
+            <div className="text-xs text-slate-500 uppercase tracking-widest font-mono mb-3">{p.genre || "—"}</div>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                <Music4 className="w-3 h-3" /> {p.track_count} parça
+              </div>
+              <div className="flex items-center gap-0.5">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  data-testid={`playlist-edit-${p.id}`}
+                  onClick={() => setDlg({ open: true, mode: "edit", data: p })}
+                >
+                  <Pencil className="w-3.5 h-3.5 text-slate-500" />
+                </Button>
+                <ConfirmDelete
+                  testid={`playlist-delete-${p.id}`}
+                  title="Çalma listesini sil?"
+                  desc={`${p.name} kalıcı olarak silinecek.`}
+                  onConfirm={() => remove(p)}
+                  trigger={
+                    <Button variant="ghost" size="icon" className="h-8 w-8" data-testid={`playlist-delete-btn-${p.id}`}>
+                      <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                    </Button>
+                  }
+                />
+              </div>
+            </div>
+          </Card>
+        ))}
+      </div>
+
+      <FormDialog
+        open={dlg.open}
+        onOpenChange={(v) => setDlg((d) => ({ ...d, open: v }))}
+        title={dlg.mode === "create" ? "Yeni Çalma Listesi" : "Çalma Listesini Düzenle"}
+        fields={[
+          { key: "name", label: "Liste Adı" },
+          { key: "genre", label: "Tür" },
+          { key: "cover_hue", label: "Kapak Rengi (0-360)", type: "number" },
+          {
+            key: "track_ids",
+            label: "Parçalar (sıralı seçim)",
+            type: "multiselect",
+            options: tracks.map((t) => ({ value: t.id, label: `${t.title} — ${t.artist}` })),
+          },
+          { key: "active", label: "Aktif", type: "switch" },
+        ]}
+        initial={dlg.data}
+        onSubmit={submit}
+        testid="playlist-form-dialog"
+      />
+
+      <FormDialog
+        open={trackDlg}
+        onOpenChange={setTrackDlg}
+        title="Yeni Parça"
+        fields={[
+          { key: "title", label: "Parça Adı" },
+          { key: "artist", label: "Sanatçı" },
+          { key: "duration", label: "Süre", placeholder: "3:45" },
+        ]}
+        initial={{}}
+        onSubmit={submitTrack}
+        testid="track-form-dialog"
+      />
+    </div>
+  );
+}

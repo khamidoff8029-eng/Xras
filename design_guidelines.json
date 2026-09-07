@@ -1,0 +1,201 @@
+{
+  "project_name": "Xras Management Dashboard",
+  "app_type": "saas_app",
+  "design_archetype": "Swiss & High-Contrast Luxury SaaS",
+  "theme": "Off-White & Dark Navy with Gold Accents (#FAF9F6, #0F172A, #C5A059)",
+  "language": "tr",
+  "turkish_ui_labels": {
+    "brand_name": "Xras",
+    "tagline": "Merkezi Müzik ve Anons Yönetim Sistemi",
+    "login_page": {
+      "title": "Xras Portal Girişi",
+      "subtitle": "İşletmeniz için merkezi ses ve duyuru kontrolü",
+      "email_label": "E-posta Adresi",
+      "password_label": "Şifre",
+      "submit_button": "Giriş Yap",
+      "forgot_password": "Şifremi Unuttum",
+      "remember_me": "Beni Hatırla",
+      "security_notice": "Xras Admin veya İşletme Yöneticisi kimlik bilgilerinizi kullanın."
+    },
+    "nav_sections": {
+      "dashboard": "Panel",
+      "customers_managers": "Müşteriler & Yöneticiler",
+      "branches": "Şubeler",
+      "devices": "Windows Oyuncuları",
+      "music_playlists": "Müzik & Çalma Listeleri",
+      "announcements": "Anonslar & Sesli Mesajlar",
+      "scheduling": "Zamanlama & Takvim",
+      "settings": "Ayarlar"
+    },
+    "dashboard_cards": {
+      "total_customers": "Toplam Müşteri",
+      "total_branches": "Toplam Şube",
+      "online_devices": "Çevrimiçi Cihazlar",
+      "offline_devices": "Çevrimdışı Cihazlar",
+      "active_playlists": "Aktif Çalma Listeleri",
+      "scheduled_announcements": "Planlanmış Anonslar"
+    },
+    "status_pills": {
+      "online": "Çevrimiçi",
+      "offline": "Çevrimdışı",
+      "active": "Aktif",
+      "passive": "Pasif",
+      "playing": "Çalıyor",
+      "paused": "Duraklatıldı",
+      "pending": "Beklemede",
+      "completed": "Tamamlandı"
+    },
+    "common_actions": {
+      "add_new": "Yeni Ekle",
+      "edit": "Düzenle",
+      "delete": "Sil",
+      "search_placeholder": "Arayın (Şube, cihaz ad, IP veya müşteri)...",
+      "filter_by_branch": "Şubeye Göre Filtrele",
+      "filter_by_status": "Duruma Göre Filtrele",
+      "save_changes": "Değişiklikleri Kaydet",
+      "cancel": "İptal",
+      "preview": "Önizle / Dinle",
+      "assign_device": "Cihaz Ataması Yap",
+      "upload_announcement": "Anons Dosyası Yükle",
+      "sync_now": "Cihazları Senkronize Et"
+    }
+  },
+  "colors": {
+    "primary_background": "#FAF9F6",
+    "primary_text": "#0F172A",
+    "dark_navy": "#0F172A",
+    "off_white": "#FAF9F6",
+    "gold_accent": "#C5A059",
+    "gold_hover": "#B38F46",
+    "gold_muted": "#F3ECE0",
+    "sidebar_bg": "#0F172A",
+    "sidebar_text": "#FAF9F6",
+    "sidebar_active_bg": "#1E293B",
+    "sidebar_active_text": "#C5A059",
+    "card_bg": "#FFFFFF",
+    "card_border": "#E2E8F0",
+    "card_shadow": "0 4px 20px -2px rgba(15, 23, 42, 0.05)",
+    "status_online": {
+      "bg": "#DCFCE7",
+      "text": "#15803D",
+      "dot": "#22C55E"
+    },
+    "status_offline": {
+      "bg": "#FEE2E2",
+      "text": "#B91C1C",
+      "dot": "#EF4444"
+    },
+    "status_warning": {
+      "bg": "#FEF3C7",
+      "text": "#B45309",
+      "dot": "#F59E0B"
+    }
+  },
+  "typography": {
+    "font_family_headings": "Outfit, Satoshi, sans-serif",
+    "font_family_body": "Inter, Manrope, sans-serif",
+    "font_family_mono": "JetBrains Mono, monospace",
+    "text_sizes": {
+      "page_title": "text-2xl sm:text-3xl font-bold tracking-tight text-slate-900",
+      "section_title": "text-lg sm:text-xl font-semibold text-slate-900",
+      "card_value": "text-3xl font-extrabold text-slate-900 tracking-tight",
+      "card_label": "text-xs font-medium uppercase tracking-wider text-slate-500",
+      "table_header": "text-xs font-semibold uppercase tracking-wider text-slate-500 bg-slate-50",
+      "body_text": "text-sm text-slate-600 leading-relaxed"
+    }
+  },
+  "layout_architecture": {
+    "sidebar": {
+      "width": "w-64",
+      "style": "fixed left-0 top-0 bottom-0 bg-[#0F172A] text-slate-100 flex flex-col z-40 border-r border-slate-800",
+      "logo_area": "px-6 py-6 border-b border-slate-800 flex items-center justify-between",
+      "nav_item": "flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-all duration-200 hover:bg-slate-800 hover:text-[#C5A059]",
+      "nav_item_active": "bg-slate-800 text-[#C5A059] font-semibold border-r-4 border-[#C5A059]"
+    },
+    "main_content": {
+      "margin": "pl-0 md:pl-64 min-h-screen bg-[#FAF9F6]",
+      "header": "sticky top-0 z-30 h-16 bg-[#FAF9F6]/80 backdrop-blur-md border-b border-slate-200/80 px-6 flex items-center justify-between",
+      "container": "p-6 lg:p-8 max-w-7xl mx-auto space-y-8"
+    }
+  },
+  "component_specs": {
+    "login_page": {
+      "layout": "min-h-screen bg-[#0F172A] flex items-center justify-center p-4 relative overflow-hidden",
+      "card": "w-full max-w-md bg-white rounded-2xl shadow-2xl p-8 border border-slate-200 z-10 space-y-6",
+      "logo": "w-12 h-12 bg-[#C5A059] rounded-xl flex items-center justify-center text-white font-extrabold text-2xl shadow-lg shadow-[#C5A059]/30"
+    },
+    "summary_cards": {
+      "grid": "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5",
+      "card": "bg-white p-6 rounded-xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all duration-200 relative overflow-hidden group",
+      "accent_bar": "absolute top-0 left-0 right-0 h-1 bg-[#C5A059]"
+    },
+    "data_tables": {
+      "container": "bg-white rounded-xl border border-slate-200/80 shadow-sm overflow-hidden",
+      "header_actions": "p-4 sm:p-6 border-b border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4",
+      "table": "w-full text-left text-sm text-slate-600 border-collapse",
+      "th": "px-6 py-3.5 text-xs font-semibold text-slate-500 uppercase tracking-wider bg-slate-50/80 border-b border-slate-200",
+      "td": "px-6 py-4 border-b border-slate-100 font-medium text-slate-800"
+    },
+    "status_badge": {
+      "online": "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200",
+      "offline": "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200"
+    },
+    "audio_player_visualizer": {
+      "container": "bg-[#0F172A] text-white p-4 rounded-xl flex items-center gap-4 border border-slate-800 shadow-xl",
+      "equalizer_bars": "flex items-end gap-1 h-6 px-2",
+      "accent_color": "#C5A059"
+    }
+  },
+  "image_urls": {
+    "retail_background": "https://images.unsplash.com/photo-1769509456084-dacd3cde0e20?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDN8MHwxfHNlYXJjaHwyfHxsdXh1cnklMjByZXRhaWwlMjBtdXNpYyUyMGF0bW9zcGhlcmUlMjBzdG9yZXxlbnwwfHx8fDE3ODg4MTEzOTl8MA&ixlib=rb-4.1.0&q=85",
+    "store_facade": "https://images.unsplash.com/photo-1499468610203-63b407c1debf?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDN8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjByZXRhaWwlMjBtdXNpYyUyMGF0bW9zcGhlcmUlMjBzdG9yZXxlbnwwfHx8fDE3ODg4MTEzOTl8MA&ixlib=rb-4.1.0&q=85",
+    "music_studio_vinyl": "https://images.unsplash.com/photo-1672224215135-b15a5fec3095?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzV8MHwxfHNlYXJjaHwzfHxtdXNpYyUyMGFsYnVtJTIwdmlueWwlMjBhY291c3RpYyUyMHN0dWRpb3xlbnwwfHx8fDE3ODg4MTE0MDV8MA&ixlib=rb-4.1.0&q=85",
+    "playlist_covers": [
+      "https://images.unsplash.com/photo-1686415026229-0c6c56ab2ca6?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzV8MHwxfHNlYXJjaHw0fHxtdXNpYyUyMGFsYnVtJTIwdmlueWwlMjBhY291c3RpYyUyMHN0dWRpb3xlbnwwfHx8fDE3ODg4MTE0MDV8MA&ixlib=rb-4.1.0&q=85",
+      "https://images.unsplash.com/photo-1672224215135-b15a5fec3095?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzV8MHwxfHNlYXJjaHwzfHxtdXNpYyUyMGFsYnVtJTIwdmlueWwlMjBhY291c3RpYyUyMHN0dWRpb3xlbnwwfHx8fDE3ODg4MTE0MDV8MA&ixlib=rb-4.1.0&q=85"
+    ]
+  },
+  "data_testid_conventions": {
+    "login": {
+      "form": "data-testid=\"login-form\"",
+      "email": "data-testid=\"login-email-input\"",
+      "password": "data-testid=\"login-password-input\"",
+      "submit": "data-testid=\"login-submit-button\""
+    },
+    "nav": {
+      "sidebar": "data-testid=\"sidebar-navigation\"",
+      "dashboard_link": "data-testid=\"nav-dashboard\"",
+      "customers_link": "data-testid=\"nav-customers\"",
+      "branches_link": "data-testid=\"nav-[#branch-id]\"",
+      "devices_link": "data-testid=\"nav-devices\"",
+      "music_link": "data-testid=\"nav-music\"",
+      "announcements_link": "data-testid=\"nav-announcements\"",
+      "scheduling_link": "data-testid=\"nav-scheduling\"",
+      "settings_link": "data-testid=\"nav-settings\"",
+      "logout_button": "data-testid=\"logout-button\""
+    },
+    "dashboard": {
+      "summary_card": "data-testid=\"summary-card-[#metric-key]\"",
+      "online_devices_metric": "data-testid=\"metric-online-devices\"",
+      "offline_devices_metric": "data-testid=\"metric-offline-devices\"",
+      "active_playlists_metric": "data-testid=\"metric-active-playlists\"",
+      "scheduled_announcements_metric": "data-testid=\"metric-scheduled-announcements\""
+    },
+    "management": {
+      "search_input": "data-testid=\"search-input\"",
+      "add_button": "data-testid=\"add-new-button\"",
+      "device_status_pill": "data-testid=\"device-status-[#device-id]\"",
+      "playlist_play_btn": "data-testid=\"play-playlist-[#playlist-id]\"",
+      "announcement_schedule_btn": "data-testid=\"schedule-announcement-button\""
+    }
+  },
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": [
+    "Strictly follow Turkish language text labels provided in turkish_ui_labels.",
+    "Use #FAF9F6 for overall page background, #0F172A for dark navy sidebar and hero elements, and #C5A059 for gold accent buttons, indicators, and highlights.",
+    "Ensure every interactive button, menu link, table row action, filter input, and metric card has an explicit data-testid attribute.",
+    "Implement role-based filtering simulation: Managers must only see data associated with their own business and branches.",
+    "Provide realistic Turkish sample data for businesses (e.g. 'Kahve Dünyası', 'Mavi Giyim', 'Paşabahçe', 'Teknosa'), branches (e.g. 'Nişantaşı Şubesi', 'Kadıköy Moda', 'Alsancak İzmir', 'Kızılay Ankara'), devices ('WIN-PLAYER-01', 'WIN-PLAYER-02'), playlists ('Acoustic Lounge', 'Deep House Retail', 'Classic Jazz Evening'), and announcements ('Kapanış Anonsu 15 Dk', 'Kampanya Duyurusu %20 İndirim').",
+    "Use standard Shadcn components customized with Tailwind classes matching the Xras palette (e.g., Dialogs for adding devices/playlists, Tabs for switching views, Select for branch filter, Sonner for notification toasts).",
+    "Ensure total responsiveness: On mobile screens, collapse the left sidebar into a drawer/sheet accessible via a top hamburger button."
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "summary": "Comprehensive backend + frontend testing of Xras multi-tenant SaaS. 28/29 pytest tests pass. Auth (JWT/bcrypt), tenant isolation (managers scoped to their customer, cross-tenant PATCH -> 404, client customer_id ignored on POST), full CRUD (customers/managers/branches/devices/tracks/playlists/announcements/schedules), device API-key rotation and one-time-return, cross-tenant branch refs rejected (400/409), and Windows Player API (heartbeat 403 before activation then 200 with server_time, config/playlist/announcements scoped to customer, bad X-Device-Key -> 401) all working. Frontend login flow, role-aware nav, protected route redirect, and CRUD dialogs work. Only failure: brute-force lockout does NOT trigger due to load-balanced proxy IPs (request.client.host varies), so per-{ip:email} counter never hits 5.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "/api/auth/login", "issue": "Brute-force lockout never triggers in this environment. login_attempts identifier is '{request.client.host}:{email}'; the ingress rotates backend proxy IPs (observed 10.227.6.194 & 10.227.17.194 for same client), so 8 consecutive failed attempts produced count=4 on each of two identifiers, never reaching the 5-threshold. Fix: use email-only key (or X-Forwarded-For / real client IP) for the counter.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "/api/auth/login", "issue": "429 lock is set with locked_until=now+15min on EVERY failed attempt (via $set), so once triggered the window keeps sliding — arguably desired, but note there is no way to unlock other than count>=5 AND future locked_until; the count itself is never reset except on successful login. Consider capping/resetting count."},
+      {"endpoint": "/api/dashboard/summary", "issue": "Only counts devices with explicit status 'online'/'offline'; devices with any other/missing status won't appear in either. Not blocking."},
+      {"endpoint": "/api/player/config", "issue": "Uses projection {'_id':0,'api_key':0} on playlists collection where api_key doesn't exist — harmless but confusing."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Fix brute-force lockout: change login_attempts identifier from '{request.client.host}:{email}' to email-only (or use X-Forwarded-For header). Current implementation is bypassable in ANY load-balanced deployment.",
+    "(Optional) Reset login_attempts.count when locked_until expires so users aren't permanently one-fail-from-lockout."
+  ],
+  "critical_code_review_comments": [
+    "server.py is ~720 lines and mixes models, helpers, routers, and seed — split into modules (auth.py, routers/*.py, models.py, seed.py) once feature-complete.",
+    "Brute-force keying by request.client.host is unsafe behind any proxy/LB (Kubernetes ingress here). Use trusted X-Forwarded-For first hop or key by email only.",
+    "JWT_SECRET is loaded via os.environ[...] lazily on every request (get_jwt_secret) — fine, but consider caching. No token revocation store — logout is client-side only (documented).",
+    "seed() early-returns if any customers exist, which prevents re-seeding after partial wipe; consider idempotent upserts per collection.",
+    "Playlist track ordering relies on the $in query returning items whose order() dict is built from the fetched list rather than from track_ids order. It happens to work because we sort by index in the fetched list, but the fetched-list order is NOT guaranteed by MongoDB $in. In /api/playlists/{pid}, order dict should be keyed off track_ids, not the fetched result: order = {tid:i for i,tid in enumerate(track_ids)} (this pattern IS used correctly in /api/player/playlist but NOT in /api/playlists/{pid}).",
+    "No pagination on list endpoints (.to_list(1000/2000)). Fine for MVP.",
+    "CORS allow_origins defaults to ['*'] with allow_credentials=True — invalid combo per CORS spec; browsers reject. Set explicit origins in prod."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py",
+    "/app/backend/tests/__init__.py"
+  ],
+  "success_rate": {"backend": "96.5% (28/29)", "frontend": "100% of tested flows"},
+  "test_credentials": "Used credentials from /app/memory/test_credentials.md — verified all 3 (xras admin, kahve manager, mavi manager) log in successfully.",
+  "seed_data_creation": "Backend already seeds admin+4 customers+2 managers+8 branches+8 devices+8 tracks+5 playlists+4 announcements+4 schedules on startup. Test creates transient TEST_-prefixed records and cleans them up.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend tests live at /app/backend/tests/backend_test.py (pytest, uses REACT_APP_BACKEND_URL). Brute-force test uses a random non-existent email so real admin is never locked. If main agent switches lockout key to email-only, the brute-force test will start hitting real lockouts across parallel workers — consider serialising via a lock or making the test independent (it already uses a unique fake email so should be fine). Known-good IDs: customers c_kahve/c_mavi/c_pasa/c_tekno; playlists p_acoustic (3 tracks), p_jazz, p_retail, p_chill, p_electro. All frontend selectors documented in the review request work.",
+  "rca of the issue": "Brute-force lockout: login endpoint keys login_attempts on '{request.client.host}:{email}'. In Kubernetes/ingress, backend sees the ingress-controller pod IP, and multiple ingress replicas rotate the source IP seen by FastAPI. Reproduction: 8 curls to POST /api/auth/login with a non-existent email; inspect db.login_attempts — you'll see two documents with different IP prefixes, each with count=4, and every response is 401 (never 429). Mitigation: key on email only, e.g. identifier = email; or read X-Forwarded-For first entry. Optional hardening: add a global (email-agnostic) IP counter as secondary defence, and reset count when locked_until expires."
+}

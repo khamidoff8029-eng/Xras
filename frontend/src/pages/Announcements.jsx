@@ -1,0 +1,210 @@
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../lib/api";
+import { Card } from "../components/ui/card";
+import { Button } from "../components/ui/button";
+import { Badge } from "../components/ui/badge";
+import { Input } from "../components/ui/input";
+import { Plus, Play, Search, Megaphone, Clock, MapPin, Pencil, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
+
+const priorityLabel = (p) => (p >= 8 ? "Yüksek" : p >= 5 ? "Orta" : "Düşük");
+const priorityClass = (p) =>
+  p >= 8
+    ? "bg-rose-50 text-rose-700 border-rose-200"
+    : p >= 5
+    ? "bg-amber-50 text-amber-700 border-amber-200"
+    : "bg-slate-100 text-slate-600 border-slate-200";
+
+export default function Announcements() {
+  const [items, setItems] = useState([]);
+  const [branches, setBranches] = useState([]);
+  const [q, setQ] = useState("");
+  const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
+
+  const load = () => api.get("/announcements").then((r) => setItems(r.data));
+  useEffect(() => {
+    load();
+    api.get("/branches").then((r) => setBranches(r.data));
+  }, []);
+
+  const branchName = useMemo(() => Object.fromEntries(branches.map((b) => [b.id, b.name])), [branches]);
+  const filtered = items.filter((i) => !q || i.name.toLowerCase().includes(q.toLowerCase()));
+
+  const submit = async (form) => {
+    const body = {
+      name: form.name,
+      message_text: form.message_text || "",
+      duration: form.duration || "00:30",
+      language: form.language || "TR",
+      priority: form.priority ?? 5,
+      target_branch_ids: form.target_branch_ids || [],
+      target_device_ids: form.target_device_ids || [],
+      active: !!form.active,
+    };
+    try {
+      if (dlg.mode === "create") {
+        await api.post("/announcements", body);
+        toast.success("Anons oluşturuldu");
+      } else {
+        await api.patch(`/announcements/${dlg.data.id}`, body);
+        toast.success("Anons güncellendi");
+      }
+      load();
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  const remove = async (a) => {
+    try {
+      await api.delete(`/announcements/${a.id}`);
+      toast.success(`${a.name} silindi`);
+      load();
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Anonslar & Sesli Mesajlar</h1>
+          <p className="text-sm text-slate-500 mt-1">Kampanya, güvenlik ve bilgi anonslarınızı yönetin</p>
+        </div>
+        <Button
+          className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
+          data-testid="upload-announcement-button"
+          onClick={() => setDlg({ open: true, mode: "create", data: { active: true, priority: 5, language: "TR", target_branch_ids: [] } })}
+        >
+          <Plus className="w-4 h-4 mr-1.5" /> Yeni Anons
+        </Button>
+      </div>
+
+      <div className="relative w-full sm:max-w-md">
+        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <Input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Anons ara..."
+          className="pl-9 bg-white"
+          data-testid="announcements-search-input"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        {filtered.map((a) => (
+          <Card
+            key={a.id}
+            data-testid={`announcement-card-${a.id}`}
+            className="p-5 bg-white border border-slate-200/80 shadow-sm hover:shadow-md transition-all duration-300"
+          >
+            <div className="flex items-start gap-4">
+              <div className="w-12 h-12 rounded-xl bg-[#0F172A] text-[#C5A059] flex items-center justify-center shrink-0">
+                <Megaphone className="w-5 h-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-start justify-between gap-3">
+                  <h3 className="font-display text-base font-semibold text-slate-900 truncate">{a.name}</h3>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Badge className={`text-[10px] border font-semibold ${priorityClass(a.priority)} hover:${priorityClass(a.priority)}`}>
+                      {priorityLabel(a.priority)}
+                    </Badge>
+                    <Badge
+                      className={`text-[10px] border font-semibold ${
+                        a.active
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                          : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {a.active ? "Aktif" : "Pasif"}
+                    </Badge>
+                  </div>
+                </div>
+                {a.message_text && <p className="text-xs text-slate-500 mt-1 truncate">{a.message_text}</p>}
+                <div className="flex items-center gap-4 mt-2 text-xs text-slate-500">
+                  <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {a.duration}</span>
+                  <span className="font-mono uppercase">{a.language}</span>
+                </div>
+                <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-600">
+                  <MapPin className="w-3 h-3 text-slate-400" />
+                  <span className="truncate">
+                    {(a.target_branch_ids || []).length === 0
+                      ? "Tüm şubeler"
+                      : (a.target_branch_ids || []).map((id) => branchName[id]).filter(Boolean).slice(0, 3).join(", ") +
+                        ((a.target_branch_ids || []).length > 3 ? ` +${a.target_branch_ids.length - 3}` : "")}
+                  </span>
+                </div>
+                <div className="mt-4 pt-4 border-t border-slate-100 flex items-center justify-between">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-[#8b6f2f] hover:text-[#C5A059]"
+                    data-testid={`preview-announcement-${a.id}`}
+                    onClick={() => toast.success(`${a.name} önizleniyor`)}
+                  >
+                    <Play className="w-3.5 h-3.5 mr-1" fill="currentColor" /> Önizle
+                  </Button>
+                  <div className="flex items-center gap-0.5">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8"
+                      data-testid={`announcement-edit-${a.id}`}
+                      onClick={() => setDlg({ open: true, mode: "edit", data: a })}
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-slate-500" />
+                    </Button>
+                    <ConfirmDelete
+                      testid={`announcement-delete-${a.id}`}
+                      title="Anonsu sil?"
+                      desc={`${a.name} kalıcı olarak silinecek.`}
+                      onConfirm={() => remove(a)}
+                      trigger={
+                        <Button variant="ghost" size="icon" className="h-8 w-8" data-testid={`announcement-delete-btn-${a.id}`}>
+                          <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                        </Button>
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </Card>
+        ))}
+      </div>
+
+      <FormDialog
+        open={dlg.open}
+        onOpenChange={(v) => setDlg((d) => ({ ...d, open: v }))}
+        title={dlg.mode === "create" ? "Yeni Anons" : "Anonsu Düzenle"}
+        fields={[
+          { key: "name", label: "Anons Adı" },
+          { key: "message_text", label: "Anons Metni", type: "textarea" },
+          { key: "duration", label: "Süre", placeholder: "00:30" },
+          {
+            key: "language",
+            label: "Dil",
+            type: "select",
+            options: [
+              { value: "TR", label: "Türkçe" },
+              { value: "EN", label: "İngilizce" },
+            ],
+          },
+          { key: "priority", label: "Öncelik (1-10)", type: "number" },
+          {
+            key: "target_branch_ids",
+            label: "Hedef Şubeler (boş = tümü)",
+            type: "multiselect",
+            options: branches.map((b) => ({ value: b.id, label: b.name })),
+          },
+          { key: "active", label: "Aktif", type: "switch" },
+        ]}
+        initial={dlg.data}
+        onSubmit={submit}
+        testid="announcement-form-dialog"
+      />
+    </div>
+  );
+}

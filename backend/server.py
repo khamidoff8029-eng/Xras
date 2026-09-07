@@ -1,0 +1,725 @@
+from dotenv import load_dotenv
+load_dotenv()
+
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+import os
+import logging
+import bcrypt
+import jwt
+import secrets
+from datetime import datetime, timezone, timedelta
+from pydantic import BaseModel, Field
+from typing import List, Optional
+
+mongo_url = os.environ['MONGO_URL']
+client = AsyncIOMotorClient(mongo_url)
+db = client[os.environ['DB_NAME']]
+
+app = FastAPI(title="Xras API")
+api_router = APIRouter(prefix="/api")
+
+JWT_ALGORITHM = "HS256"
+
+# ---------- helpers ----------
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+def verify_password(plain: str, hashed: str) -> bool:
+    return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+
+def get_jwt_secret() -> str:
+    return os.environ["JWT_SECRET"]
+
+def create_access_token(user_id: str, email: str) -> str:
+    payload = {"sub": user_id, "email": email, "type": "access",
+               "exp": datetime.now(timezone.utc) + timedelta(hours=24)}
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+def public_user(u: dict) -> dict:
+    return {
+        "id": u["id"], "email": u["email"], "name": u["name"],
+        "role": u["role"], "customer_id": u.get("customer_id"),
+        "active": u.get("active", True),
+    }
+
+async def get_current_user(request: Request) -> dict:
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else None
+    if not token:
+        raise HTTPException(status_code=401, detail="Kimlik doğrulama gerekli")
+    try:
+        payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+        if payload.get("type") != "access":
+            raise HTTPException(status_code=401, detail="Geçersiz token türü")
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Oturum süresi doldu")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Geçersiz token")
+    user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if not user or not user.get("active", True):
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı veya pasif")
+    return user
+
+def require_xras(user: dict = Depends(get_current_user)) -> dict:
+    if user["role"] != "xras":
+        raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok")
+    return user
+
+def tenant_query(user: dict, extra: dict = None) -> dict:
+    q = dict(extra or {})
+    if user["role"] == "manager":
+        q["customer_id"] = user["customer_id"]
+    return q
+
+def resolve_customer_id(user: dict, body_customer_id: Optional[str]) -> str:
+    if user["role"] == "manager":
+        return user["customer_id"]
+    if not body_customer_id:
+        raise HTTPException(status_code=400, detail="customer_id zorunludur")
+    return body_customer_id
+
+async def get_tenant_doc(collection: str, doc_id: str, user: dict) -> dict:
+    doc = await db[collection].find_one({"id": doc_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Kayıt bulunamadı")
+    if user["role"] == "manager" and doc.get("customer_id") != user["customer_id"]:
+        raise HTTPException(status_code=404, detail="Kayıt bulunamadı")
+    return doc
+
+async def verify_branch_refs(user: dict, customer_id: str, branch_ids: List[str]):
+    if not branch_ids:
+        return
+    count = await db.branches.count_documents({"id": {"$in": branch_ids}, "customer_id": customer_id})
+    if count != len(set(branch_ids)):
+        raise HTTPException(status_code=400, detail="Geçersiz şube referansı")
+
+# ---------- pydantic models ----------
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+class CustomerIn(BaseModel):
+    name: str
+    contact_name: Optional[str] = ""
+    contact_email: Optional[str] = ""
+    contact_phone: Optional[str] = ""
+    active: bool = True
+
+class ManagerIn(BaseModel):
+    name: str
+    email: str
+    password: str
+    customer_id: str
+
+class UserUpdateIn(BaseModel):
+    name: Optional[str] = None
+    active: Optional[bool] = None
+    password: Optional[str] = None
+
+class BranchIn(BaseModel):
+    name: str
+    city: Optional[str] = ""
+    address: Optional[str] = ""
+    customer_id: Optional[str] = None
+    active: bool = True
+
+class DeviceIn(BaseModel):
+    name: str
+    branch_id: Optional[str] = None
+    customer_id: Optional[str] = None
+    volume: int = 50
+    activated: bool = False
+
+class DeviceUpdateIn(BaseModel):
+    name: Optional[str] = None
+    branch_id: Optional[str] = None
+    volume: Optional[int] = None
+    activated: Optional[bool] = None
+    current_playlist_id: Optional[str] = None
+
+class TrackIn(BaseModel):
+    title: str
+    artist: Optional[str] = ""
+    duration: Optional[str] = "0:00"
+    file_url: Optional[str] = ""
+    customer_id: Optional[str] = None
+
+class PlaylistIn(BaseModel):
+    name: str
+    genre: Optional[str] = ""
+    cover_hue: int = 210
+    track_ids: List[str] = []
+    active: bool = True
+    customer_id: Optional[str] = None
+
+class AnnouncementIn(BaseModel):
+    name: str
+    message_text: Optional[str] = ""
+    duration: Optional[str] = "00:30"
+    language: str = "TR"
+    priority: int = 5
+    target_branch_ids: List[str] = []
+    target_device_ids: List[str] = []
+    active: bool = True
+    customer_id: Optional[str] = None
+
+class ScheduleIn(BaseModel):
+    title: str
+    type: str  # playlist | announcement
+    ref_id: str
+    date: Optional[str] = None
+    start_time: str
+    end_time: Optional[str] = None
+    days: List[str] = []
+    target_branch_ids: List[str] = []
+    target_device_ids: List[str] = []
+    active: bool = True
+    customer_id: Optional[str] = None
+
+# ---------- auth ----------
+
+@api_router.post("/auth/login")
+async def login(payload: LoginIn, request: Request):
+    email = payload.email.strip().lower()
+    identifier = email
+    attempt = await db.login_attempts.find_one({"identifier": identifier})
+    if attempt:
+        locked_until = attempt.get("locked_until")
+        if attempt.get("count", 0) >= 5 and locked_until and locked_until > now_iso():
+            raise HTTPException(status_code=429, detail="Çok fazla başarısız deneme. 15 dakika bekleyin.")
+        if locked_until and locked_until <= now_iso():
+            await db.login_attempts.delete_one({"identifier": identifier})
+    user = await db.users.find_one({"email": email}, {"_id": 0})
+    if not user or not verify_password(payload.password, user["password_hash"]):
+        await db.login_attempts.update_one(
+            {"identifier": identifier},
+            {"$set": {"locked_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()},
+             "$inc": {"count": 1}},
+            upsert=True,
+        )
+        raise HTTPException(status_code=401, detail="E-posta veya şifre hatalı")
+    if not user.get("active", True):
+        raise HTTPException(status_code=403, detail="Hesabınız pasif durumda")
+    await db.login_attempts.delete_one({"identifier": identifier})
+    token = create_access_token(user["id"], user["email"])
+    return {"access_token": token, "token_type": "bearer", "user": public_user(user)}
+
+@api_router.get("/auth/me")
+async def me(user: dict = Depends(get_current_user)):
+    return public_user(user)
+
+# ---------- dashboard ----------
+
+@api_router.get("/dashboard/summary")
+async def dashboard_summary(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    cust_q = {} if user["role"] == "xras" else {"id": user["customer_id"]}
+    if user["role"] == "xras" and customer_id:
+        cust_q = {"id": customer_id}
+    total_customers = await db.customers.count_documents(cust_q)
+    total_branches = await db.branches.count_documents(tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {}))
+    online = await db.devices.count_documents({**q, "status": "online"})
+    offline = await db.devices.count_documents({**q, "status": "offline"})
+    active_pl = await db.playlists.count_documents({**q, "active": True})
+    sched_ann = await db.announcements.count_documents({**q, "active": True})
+    return {
+        "total_customers": total_customers,
+        "total_branches": total_branches,
+        "online_devices": online,
+        "offline_devices": offline,
+        "active_playlists": active_pl,
+        "scheduled_announcements": sched_ann,
+    }
+
+# ---------- customers (xras only) ----------
+
+@api_router.get("/customers")
+async def list_customers(user: dict = Depends(require_xras)):
+    customers = await db.customers.find({}, {"_id": 0}).to_list(1000)
+    for c in customers:
+        c["branch_count"] = await db.branches.count_documents({"customer_id": c["id"]})
+        c["device_count"] = await db.devices.count_documents({"customer_id": c["id"]})
+        mgr = await db.users.find_one({"customer_id": c["id"], "role": "manager", "active": True}, {"_id": 0, "name": 1, "email": 1})
+        c["manager_name"] = mgr["name"] if mgr else ""
+        c["manager_email"] = mgr["email"] if mgr else ""
+    return customers
+
+@api_router.post("/customers", status_code=201)
+async def create_customer(body: CustomerIn, user: dict = Depends(require_xras)):
+    doc = {"id": secrets.token_hex(8), **body.model_dump(), "created_at": now_iso()}
+    await db.customers.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.patch("/customers/{cid}")
+async def update_customer(cid: str, body: CustomerIn, user: dict = Depends(require_xras)):
+    res = await db.customers.update_one({"id": cid}, {"$set": body.model_dump()})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
+    return await db.customers.find_one({"id": cid}, {"_id": 0})
+
+@api_router.delete("/customers/{cid}")
+async def deactivate_customer(cid: str, user: dict = Depends(require_xras)):
+    res = await db.customers.update_one({"id": cid}, {"$set": {"active": False}})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
+    await db.users.update_many({"customer_id": cid, "role": "manager"}, {"$set": {"active": False}})
+    return {"ok": True}
+
+# ---------- users / managers (xras only) ----------
+
+@api_router.get("/users")
+async def list_users(user: dict = Depends(require_xras)):
+    return await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
+
+@api_router.post("/users/managers", status_code=201)
+async def create_manager(body: ManagerIn, user: dict = Depends(require_xras)):
+    email = body.email.strip().lower()
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(status_code=409, detail="Bu e-posta zaten kayıtlı")
+    customer = await db.customers.find_one({"id": body.customer_id}, {"_id": 0})
+    if not customer:
+        raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
+    doc = {
+        "id": secrets.token_hex(8), "email": email, "name": body.name,
+        "password_hash": hash_password(body.password), "role": "manager",
+        "customer_id": body.customer_id, "active": True, "created_at": now_iso(),
+    }
+    await db.users.insert_one(doc)
+    doc.pop("_id", None); doc.pop("password_hash", None)
+    return doc
+
+@api_router.patch("/users/{uid}")
+async def update_user(uid: str, body: UserUpdateIn, user: dict = Depends(require_xras)):
+    upd = {k: v for k, v in body.model_dump().items() if v is not None}
+    if "password" in upd:
+        upd["password_hash"] = hash_password(upd.pop("password"))
+    if not upd:
+        raise HTTPException(status_code=400, detail="Güncellenecek alan yok")
+    res = await db.users.update_one({"id": uid}, {"$set": upd})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+    return await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
+
+# ---------- branches ----------
+
+@api_router.get("/branches")
+async def list_branches(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    branches = await db.branches.find(q, {"_id": 0}).to_list(1000)
+    for b in branches:
+        b["device"] = await db.devices.find_one({"branch_id": b["id"]}, {"_id": 0, "id": 1, "status": 1, "name": 1})
+        cust = await db.customers.find_one({"id": b["customer_id"]}, {"_id": 0, "name": 1})
+        b["customer_name"] = cust["name"] if cust else ""
+    return branches
+
+@api_router.post("/branches", status_code=201)
+async def create_branch(body: BranchIn, user: dict = Depends(get_current_user)):
+    cid = resolve_customer_id(user, body.customer_id)
+    doc = {"id": secrets.token_hex(8), "customer_id": cid, "name": body.name,
+           "city": body.city, "address": body.address, "active": body.active, "created_at": now_iso()}
+    await db.branches.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.patch("/branches/{bid}")
+async def update_branch(bid: str, body: BranchIn, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("branches", bid, user)
+    upd = body.model_dump(exclude={"customer_id"})
+    await db.branches.update_one({"id": doc["id"]}, {"$set": upd})
+    return await db.branches.find_one({"id": doc["id"]}, {"_id": 0})
+
+@api_router.delete("/branches/{bid}")
+async def delete_branch(bid: str, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("branches", bid, user)
+    device = await db.devices.find_one({"branch_id": doc["id"]}, {"_id": 0})
+    if device:
+        raise HTTPException(status_code=409, detail="Şubeye atanmış cihaz var. Önce cihazı kaldırın.")
+    await db.branches.delete_one({"id": doc["id"]})
+    return {"ok": True}
+
+# ---------- devices ----------
+
+@api_router.get("/devices")
+async def list_devices(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    devices = await db.devices.find(q, {"_id": 0, "api_key": 0}).to_list(1000)
+    for d in devices:
+        br = await db.branches.find_one({"id": d.get("branch_id")}, {"_id": 0, "name": 1})
+        d["branch_name"] = br["name"] if br else "—"
+        pl = await db.playlists.find_one({"id": d.get("current_playlist_id")}, {"_id": 0, "name": 1})
+        d["current_playlist"] = pl["name"] if pl else "—"
+    return devices
+
+@api_router.post("/devices", status_code=201)
+async def create_device(body: DeviceIn, user: dict = Depends(get_current_user)):
+    cid = resolve_customer_id(user, body.customer_id)
+    if body.branch_id:
+        br = await db.branches.find_one({"id": body.branch_id, "customer_id": cid}, {"_id": 0})
+        if not br:
+            raise HTTPException(status_code=400, detail="Geçersiz şube")
+        if await db.devices.find_one({"branch_id": body.branch_id}):
+            raise HTTPException(status_code=409, detail="Bu şubeye zaten cihaz atanmış")
+    api_key = "xpk_" + secrets.token_hex(20)
+    doc = {
+        "id": secrets.token_hex(8), "device_uid": "WIN-PLAYER-" + secrets.token_hex(3).upper(),
+        "customer_id": cid, "branch_id": body.branch_id, "name": body.name,
+        "status": "offline", "ip": "", "version": "", "last_seen": None,
+        "current_playlist_id": None, "volume": body.volume, "activated": body.activated,
+        "api_key": api_key, "created_at": now_iso(),
+    }
+    await db.devices.insert_one(doc)
+    out = {k: v for k, v in doc.items() if k not in ("_id",)}
+    return out  # api_key returned once
+
+@api_router.patch("/devices/{did}")
+async def update_device(did: str, body: DeviceUpdateIn, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("devices", did, user)
+    upd = {k: v for k, v in body.model_dump().items() if v is not None}
+    if "branch_id" in upd and upd["branch_id"]:
+        br = await db.branches.find_one({"id": upd["branch_id"], "customer_id": doc["customer_id"]}, {"_id": 0})
+        if not br:
+            raise HTTPException(status_code=400, detail="Geçersiz şube")
+        existing = await db.devices.find_one({"branch_id": upd["branch_id"], "id": {"$ne": did}})
+        if existing:
+            raise HTTPException(status_code=409, detail="Bu şubeye zaten cihaz atanmış")
+    if "volume" in upd and not (0 <= upd["volume"] <= 100):
+        raise HTTPException(status_code=400, detail="Ses 0-100 arasında olmalı")
+    await db.devices.update_one({"id": did}, {"$set": upd})
+    return await db.devices.find_one({"id": did}, {"_id": 0, "api_key": 0})
+
+@api_router.post("/devices/{did}/rotate-key")
+async def rotate_device_key(did: str, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("devices", did, user)
+    new_key = "xpk_" + secrets.token_hex(20)
+    await db.devices.update_one({"id": doc["id"]}, {"$set": {"api_key": new_key}})
+    return {"id": doc["id"], "api_key": new_key}
+
+@api_router.delete("/devices/{did}")
+async def delete_device(did: str, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("devices", did, user)
+    await db.devices.delete_one({"id": doc["id"]})
+    return {"ok": True}
+
+# ---------- tracks ----------
+
+@api_router.get("/tracks")
+async def list_tracks(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    return await db.tracks.find(q, {"_id": 0}).to_list(2000)
+
+@api_router.post("/tracks", status_code=201)
+async def create_track(body: TrackIn, user: dict = Depends(get_current_user)):
+    cid = resolve_customer_id(user, body.customer_id)
+    doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
+    await db.tracks.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.delete("/tracks/{tid}")
+async def delete_track(tid: str, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("tracks", tid, user)
+    await db.tracks.delete_one({"id": doc["id"]})
+    await db.playlists.update_many({"customer_id": doc["customer_id"]}, {"$pull": {"track_ids": tid}})
+    return {"ok": True}
+
+# ---------- playlists ----------
+
+@api_router.get("/playlists")
+async def list_playlists(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    playlists = await db.playlists.find(q, {"_id": 0}).to_list(1000)
+    for p in playlists:
+        p["track_count"] = len(p.get("track_ids", []))
+    return playlists
+
+@api_router.get("/playlists/{pid}")
+async def get_playlist(pid: str, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("playlists", pid, user)
+    track_ids = doc.get("track_ids", [])
+    tracks = await db.tracks.find({"id": {"$in": track_ids}}, {"_id": 0}).to_list(2000)
+    order = {tid: i for i, tid in enumerate(track_ids)}
+    doc["tracks"] = sorted(tracks, key=lambda t: order.get(t["id"], 999))
+    doc["track_count"] = len(track_ids)
+    return doc
+
+@api_router.post("/playlists", status_code=201)
+async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_user)):
+    cid = resolve_customer_id(user, body.customer_id)
+    doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
+    await db.playlists.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.patch("/playlists/{pid}")
+async def update_playlist(pid: str, body: PlaylistIn, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("playlists", pid, user)
+    upd = body.model_dump(exclude={"customer_id"})
+    await db.playlists.update_one({"id": doc["id"]}, {"$set": upd})
+    return await db.playlists.find_one({"id": doc["id"]}, {"_id": 0})
+
+@api_router.delete("/playlists/{pid}")
+async def delete_playlist(pid: str, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("playlists", pid, user)
+    await db.playlists.delete_one({"id": doc["id"]})
+    await db.devices.update_many({"current_playlist_id": pid}, {"$set": {"current_playlist_id": None}})
+    await db.schedules.delete_many({"ref_id": pid, "type": "playlist"})
+    return {"ok": True}
+
+# ---------- announcements ----------
+
+@api_router.get("/announcements")
+async def list_announcements(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    return await db.announcements.find(q, {"_id": 0}).to_list(1000)
+
+@api_router.post("/announcements", status_code=201)
+async def create_announcement(body: AnnouncementIn, user: dict = Depends(get_current_user)):
+    cid = resolve_customer_id(user, body.customer_id)
+    await verify_branch_refs(user, cid, body.target_branch_ids)
+    doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
+    await db.announcements.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.patch("/announcements/{aid}")
+async def update_announcement(aid: str, body: AnnouncementIn, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("announcements", aid, user)
+    await verify_branch_refs(user, doc["customer_id"], body.target_branch_ids)
+    upd = body.model_dump(exclude={"customer_id"})
+    await db.announcements.update_one({"id": doc["id"]}, {"$set": upd})
+    return await db.announcements.find_one({"id": doc["id"]}, {"_id": 0})
+
+@api_router.delete("/announcements/{aid}")
+async def delete_announcement(aid: str, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("announcements", aid, user)
+    await db.announcements.delete_one({"id": doc["id"]})
+    await db.schedules.delete_many({"ref_id": aid, "type": "announcement"})
+    return {"ok": True}
+
+# ---------- schedules ----------
+
+@api_router.get("/schedules")
+async def list_schedules(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
+    return await db.schedules.find(q, {"_id": 0}).to_list(1000)
+
+@api_router.post("/schedules", status_code=201)
+async def create_schedule(body: ScheduleIn, user: dict = Depends(get_current_user)):
+    cid = resolve_customer_id(user, body.customer_id)
+    if body.type not in ("playlist", "announcement"):
+        raise HTTPException(status_code=400, detail="type playlist veya announcement olmalı")
+    ref_coll = "playlists" if body.type == "playlist" else "announcements"
+    ref = await db[ref_coll].find_one({"id": body.ref_id, "customer_id": cid}, {"_id": 0})
+    if not ref:
+        raise HTTPException(status_code=400, detail="Geçersiz referans")
+    await verify_branch_refs(user, cid, body.target_branch_ids)
+    doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
+    await db.schedules.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.patch("/schedules/{sid}")
+async def update_schedule(sid: str, body: ScheduleIn, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("schedules", sid, user)
+    await verify_branch_refs(user, doc["customer_id"], body.target_branch_ids)
+    upd = body.model_dump(exclude={"customer_id"})
+    await db.schedules.update_one({"id": doc["id"]}, {"$set": upd})
+    return await db.schedules.find_one({"id": doc["id"]}, {"_id": 0})
+
+@api_router.delete("/schedules/{sid}")
+async def delete_schedule(sid: str, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("schedules", sid, user)
+    await db.schedules.delete_one({"id": doc["id"]})
+    return {"ok": True}
+
+# ---------- windows player api ----------
+
+async def get_device_by_key(request: Request) -> dict:
+    key = request.headers.get("X-Device-Key", "")
+    if not key:
+        raise HTTPException(status_code=401, detail="Cihaz anahtarı gerekli")
+    device = await db.devices.find_one({"api_key": key}, {"_id": 0})
+    if not device:
+        raise HTTPException(status_code=401, detail="Geçersiz cihaz anahtarı")
+    if not device.get("activated"):
+        raise HTTPException(status_code=403, detail="Cihaz aktif değil")
+    return device
+
+@api_router.post("/player/heartbeat")
+async def player_heartbeat(request: Request, device: dict = Depends(get_device_by_key)):
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    await db.devices.update_one({"id": device["id"]}, {"$set": {
+        "status": "online", "last_seen": now_iso(),
+        "ip": body.get("ip", device.get("ip", "")),
+        "version": body.get("version", device.get("version", "")),
+    }})
+    return {"ok": True, "server_time": now_iso()}
+
+@api_router.get("/player/config")
+async def player_config(device: dict = Depends(get_device_by_key)):
+    playlist = None
+    if device.get("current_playlist_id"):
+        playlist = await db.playlists.find_one({"id": device["current_playlist_id"]}, {"_id": 0})
+    return {
+        "device_id": device["id"], "name": device["name"],
+        "volume": device.get("volume", 50), "current_playlist_id": device.get("current_playlist_id"),
+        "playlist": playlist,
+    }
+
+@api_router.get("/player/playlist")
+async def player_playlist(device: dict = Depends(get_device_by_key)):
+    if not device.get("current_playlist_id"):
+        return {"playlist": None, "tracks": []}
+    pl = await db.playlists.find_one({"id": device["current_playlist_id"]}, {"_id": 0})
+    if not pl or not pl.get("active"):
+        return {"playlist": None, "tracks": []}
+    track_ids = pl.get("track_ids", [])
+    tracks = await db.tracks.find({"id": {"$in": track_ids}}, {"_id": 0}).to_list(2000)
+    order = {tid: i for i, tid in enumerate(track_ids)}
+    return {"playlist": pl, "tracks": sorted(tracks, key=lambda t: order.get(t["id"], 999))}
+
+@api_router.get("/player/announcements")
+async def player_announcements(device: dict = Depends(get_device_by_key)):
+    anns = await db.announcements.find(
+        {"customer_id": device["customer_id"], "active": True,
+         "$or": [{"target_device_ids": device["id"]},
+                 {"target_branch_ids": device.get("branch_id")},
+                 {"target_device_ids": []}, {"target_branch_ids": []}]},
+        {"_id": 0},
+    ).to_list(500)
+    return {"announcements": anns}
+
+@api_router.get("/")
+async def root():
+    return {"message": "Xras API is running", "version": "1.0.0"}
+
+# ---------- seeding ----------
+
+async def seed():
+    await db.users.create_index("email", unique=True)
+    await db.users.create_index("id", unique=True)
+    await db.customers.create_index("id", unique=True)
+    await db.branches.create_index("id", unique=True)
+    await db.devices.create_index("id", unique=True)
+    await db.devices.create_index("api_key", unique=True)
+    await db.login_attempts.create_index("identifier")
+    await db.login_attempts.create_index("locked_until", expireAfterSeconds=0)
+
+    admin_email = os.environ["ADMIN_EMAIL"].strip().lower()
+    admin_pass = os.environ["ADMIN_PASSWORD"]
+    existing = await db.users.find_one({"email": admin_email})
+    if not existing:
+        await db.users.insert_one({
+            "id": secrets.token_hex(8), "email": admin_email, "name": "Xras Yönetici",
+            "password_hash": hash_password(admin_pass), "role": "xras",
+            "customer_id": None, "active": True, "created_at": now_iso(),
+        })
+    elif not verify_password(admin_pass, existing["password_hash"]):
+        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": hash_password(admin_pass)}})
+
+    if await db.customers.count_documents({}) > 0:
+        return
+
+    custs = [
+        {"id": "c_kahve", "name": "Kahve Dünyası", "contact_name": "Ahmet Yıldız", "contact_email": "ahmet@kahvedunyasi.com", "contact_phone": "+90 212 555 01 23", "active": True, "created_at": now_iso()},
+        {"id": "c_mavi", "name": "Mavi Giyim", "contact_name": "Ceren Aksoy", "contact_email": "ceren@mavi.com", "contact_phone": "+90 216 555 02 34", "active": True, "created_at": now_iso()},
+        {"id": "c_pasa", "name": "Paşabahçe", "contact_name": "Murat Demir", "contact_email": "murat@pasabahce.com", "contact_phone": "+90 232 555 03 45", "active": True, "created_at": now_iso()},
+        {"id": "c_tekno", "name": "Teknosa", "contact_name": "Elif Kaya", "contact_email": "elif@teknosa.com", "contact_phone": "+90 312 555 04 56", "active": True, "created_at": now_iso()},
+    ]
+    await db.customers.insert_many(custs)
+
+    await db.users.insert_many([
+        {"id": "u_ahmet", "email": "ahmet@kahvedunyasi.com", "name": "Ahmet Yıldız", "password_hash": hash_password("Kahve2026!"), "role": "manager", "customer_id": "c_kahve", "active": True, "created_at": now_iso()},
+        {"id": "u_ceren", "email": "ceren@mavi.com", "name": "Ceren Aksoy", "password_hash": hash_password("Mavi2026!"), "role": "manager", "customer_id": "c_mavi", "active": True, "created_at": now_iso()},
+    ])
+
+    branches = [
+        {"id": "b_nis", "customer_id": "c_kahve", "name": "Nişantaşı Şubesi", "city": "İstanbul", "address": "Teşvikiye Cd. No:12", "active": True, "created_at": now_iso()},
+        {"id": "b_moda", "customer_id": "c_kahve", "name": "Kadıköy Moda", "city": "İstanbul", "address": "Moda Cd. No:44", "active": True, "created_at": now_iso()},
+        {"id": "b_bagdat", "customer_id": "c_kahve", "name": "Bağdat Caddesi", "city": "İstanbul", "address": "Bağdat Cd. No:210", "active": True, "created_at": now_iso()},
+        {"id": "b_alsancak", "customer_id": "c_mavi", "name": "Alsancak İzmir", "city": "İzmir", "address": "Kıbrıs Şehitleri Cd.", "active": True, "created_at": now_iso()},
+        {"id": "b_kizilay", "customer_id": "c_mavi", "name": "Kızılay Ankara", "city": "Ankara", "address": "Atatürk Blv. No:99", "active": True, "created_at": now_iso()},
+        {"id": "b_zorlu", "customer_id": "c_pasa", "name": "Zorlu Center", "city": "İstanbul", "address": "Zorlu AVM K2", "active": True, "created_at": now_iso()},
+        {"id": "b_panora", "customer_id": "c_tekno", "name": "Panora Ankara", "city": "Ankara", "address": "Panora AVM", "active": True, "created_at": now_iso()},
+        {"id": "b_bursa", "customer_id": "c_tekno", "name": "Forum Bursa", "city": "Bursa", "address": "Forum AVM", "active": True, "created_at": now_iso()},
+    ]
+    await db.branches.insert_many(branches)
+
+    tracks = [
+        {"id": "t1", "customer_id": "c_kahve", "title": "Morning Brew", "artist": "Acoustic Collective", "duration": "3:24", "file_url": "", "created_at": now_iso()},
+        {"id": "t2", "customer_id": "c_kahve", "title": "Golden Hour", "artist": "Lounge Masters", "duration": "4:12", "file_url": "", "created_at": now_iso()},
+        {"id": "t3", "customer_id": "c_kahve", "title": "Espresso Nights", "artist": "Jazz Quartet", "duration": "3:56", "file_url": "", "created_at": now_iso()},
+        {"id": "t4", "customer_id": "c_kahve", "title": "Slow Sunday", "artist": "Acoustic Collective", "duration": "4:45", "file_url": "", "created_at": now_iso()},
+        {"id": "t5", "customer_id": "c_mavi", "title": "Retail Pulse", "artist": "Pop Factory", "duration": "3:10", "file_url": "", "created_at": now_iso()},
+        {"id": "t6", "customer_id": "c_mavi", "title": "Summer Walk", "artist": "Pop Factory", "duration": "3:33", "file_url": "", "created_at": now_iso()},
+        {"id": "t7", "customer_id": "c_pasa", "title": "Ambient Drift", "artist": "Chill Waves", "duration": "5:02", "file_url": "", "created_at": now_iso()},
+        {"id": "t8", "customer_id": "c_tekno", "title": "Digital Horizon", "artist": "Electro Beats", "duration": "3:48", "file_url": "", "created_at": now_iso()},
+    ]
+    await db.tracks.insert_many(tracks)
+
+    playlists = [
+        {"id": "p_acoustic", "customer_id": "c_kahve", "name": "Acoustic Lounge", "genre": "Akustik", "cover_hue": 32, "track_ids": ["t1", "t2", "t4"], "active": True, "created_at": now_iso()},
+        {"id": "p_jazz", "customer_id": "c_kahve", "name": "Classic Jazz Evening", "genre": "Caz", "cover_hue": 44, "track_ids": ["t3"], "active": True, "created_at": now_iso()},
+        {"id": "p_retail", "customer_id": "c_mavi", "name": "Retail Pop 2026", "genre": "Pop", "cover_hue": 190, "track_ids": ["t5", "t6"], "active": True, "created_at": now_iso()},
+        {"id": "p_chill", "customer_id": "c_pasa", "name": "Chill Ambient", "genre": "Ambient", "cover_hue": 160, "track_ids": ["t7"], "active": True, "created_at": now_iso()},
+        {"id": "p_electro", "customer_id": "c_tekno", "name": "Electronic Beats", "genre": "Elektronik", "cover_hue": 260, "track_ids": ["t8"], "active": True, "created_at": now_iso()},
+    ]
+    await db.playlists.insert_many(playlists)
+
+    devices = [
+        {"id": "d1", "device_uid": "WIN-PLAYER-01", "customer_id": "c_kahve", "branch_id": "b_nis", "name": "Nişantaşı Player", "status": "online", "ip": "192.168.1.21", "version": "1.4.2", "last_seen": now_iso(), "current_playlist_id": "p_acoustic", "volume": 65, "activated": True, "api_key": "xpk_" + secrets.token_hex(20), "created_at": now_iso()},
+        {"id": "d2", "device_uid": "WIN-PLAYER-02", "customer_id": "c_kahve", "branch_id": "b_moda", "name": "Moda Player", "status": "online", "ip": "192.168.1.22", "version": "1.4.2", "last_seen": now_iso(), "current_playlist_id": "p_jazz", "volume": 55, "activated": True, "api_key": "xpk_" + secrets.token_hex(20), "created_at": now_iso()},
+        {"id": "d3", "device_uid": "WIN-PLAYER-03", "customer_id": "c_kahve", "branch_id": "b_bagdat", "name": "Bağdat Player", "status": "offline", "ip": "192.168.1.23", "version": "1.4.1", "last_seen": None, "current_playlist_id": None, "volume": 0, "activated": True, "api_key": "xpk_" + secrets.token_hex(20), "created_at": now_iso()},
+        {"id": "d4", "device_uid": "WIN-PLAYER-04", "customer_id": "c_mavi", "branch_id": "b_alsancak", "name": "Alsancak Player", "status": "online", "ip": "10.0.5.11", "version": "1.4.2", "last_seen": now_iso(), "current_playlist_id": "p_retail", "volume": 70, "activated": True, "api_key": "xpk_" + secrets.token_hex(20), "created_at": now_iso()},
+        {"id": "d5", "device_uid": "WIN-PLAYER-05", "customer_id": "c_mavi", "branch_id": "b_kizilay", "name": "Kızılay Player", "status": "offline", "ip": "10.0.5.13", "version": "1.4.0", "last_seen": None, "current_playlist_id": None, "volume": 0, "activated": False, "api_key": "xpk_" + secrets.token_hex(20), "created_at": now_iso()},
+        {"id": "d6", "device_uid": "WIN-PLAYER-06", "customer_id": "c_pasa", "branch_id": "b_zorlu", "name": "Zorlu Player", "status": "online", "ip": "172.16.4.31", "version": "1.4.2", "last_seen": now_iso(), "current_playlist_id": "p_chill", "volume": 50, "activated": True, "api_key": "xpk_" + secrets.token_hex(20), "created_at": now_iso()},
+        {"id": "d7", "device_uid": "WIN-PLAYER-07", "customer_id": "c_tekno", "branch_id": "b_panora", "name": "Panora Player", "status": "offline", "ip": "10.10.1.10", "version": "1.3.9", "last_seen": None, "current_playlist_id": None, "volume": 0, "activated": False, "api_key": "xpk_" + secrets.token_hex(20), "created_at": now_iso()},
+        {"id": "d8", "device_uid": "WIN-PLAYER-08", "customer_id": "c_tekno", "branch_id": "b_bursa", "name": "Bursa Player", "status": "online", "ip": "10.10.1.11", "version": "1.4.2", "last_seen": now_iso(), "current_playlist_id": "p_electro", "volume": 62, "activated": True, "api_key": "xpk_" + secrets.token_hex(20), "created_at": now_iso()},
+    ]
+    await db.devices.insert_many(devices)
+
+    announcements = [
+        {"id": "a1", "customer_id": "c_kahve", "name": "Kapanış Anonsu 15 Dk", "message_text": "Mağazamız 15 dakika içinde kapanacaktır.", "duration": "00:22", "language": "TR", "priority": 8, "target_branch_ids": ["b_nis", "b_moda", "b_bagdat"], "target_device_ids": [], "active": True, "created_at": now_iso()},
+        {"id": "a2", "customer_id": "c_kahve", "name": "Yeni Ürün Duyurusu", "message_text": "Yeni sezon kahvelerimizi deneyin.", "duration": "00:35", "language": "TR", "priority": 5, "target_branch_ids": ["b_nis", "b_moda"], "target_device_ids": [], "active": True, "created_at": now_iso()},
+        {"id": "a3", "customer_id": "c_mavi", "name": "Kampanya %20 İndirim", "message_text": "Tüm ürünlerde %20 indirim.", "duration": "00:28", "language": "TR", "priority": 9, "target_branch_ids": ["b_alsancak", "b_kizilay"], "target_device_ids": [], "active": True, "created_at": now_iso()},
+        {"id": "a4", "customer_id": "c_tekno", "name": "Servis Duyurusu", "message_text": "Teknik servis noktası 2. kattadır.", "duration": "00:19", "language": "TR", "priority": 4, "target_branch_ids": ["b_bursa"], "target_device_ids": [], "active": True, "created_at": now_iso()},
+    ]
+    await db.announcements.insert_many(announcements)
+
+    schedules = [
+        {"id": "s1", "customer_id": "c_kahve", "title": "Sabah Kahvesi Playlisti", "type": "playlist", "ref_id": "p_acoustic", "date": None, "start_time": "08:00", "end_time": "11:00", "days": ["Pzt", "Sal", "Çar", "Per", "Cum"], "target_branch_ids": ["b_nis", "b_moda", "b_bagdat"], "target_device_ids": [], "active": True, "created_at": now_iso()},
+        {"id": "s2", "customer_id": "c_kahve", "title": "Kapanış Anonsu", "type": "announcement", "ref_id": "a1", "date": None, "start_time": "21:45", "end_time": None, "days": ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"], "target_branch_ids": ["b_nis", "b_moda", "b_bagdat"], "target_device_ids": [], "active": True, "created_at": now_iso()},
+        {"id": "s3", "customer_id": "c_mavi", "title": "Retail Prime Time", "type": "playlist", "ref_id": "p_retail", "date": None, "start_time": "10:00", "end_time": "20:00", "days": ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"], "target_branch_ids": ["b_alsancak", "b_kizilay"], "target_device_ids": [], "active": True, "created_at": now_iso()},
+        {"id": "s4", "customer_id": "c_tekno", "title": "Elektronik Vardiya", "type": "playlist", "ref_id": "p_electro", "date": None, "start_time": "18:00", "end_time": "23:00", "days": ["Pzt", "Sal", "Çar", "Per", "Cum"], "target_branch_ids": ["b_bursa"], "target_device_ids": [], "active": True, "created_at": now_iso()},
+    ]
+    await db.schedules.insert_many(schedules)
+    logging.getLogger(__name__).info("Xras seed complete")
+
+@app.on_event("startup")
+async def startup():
+    await seed()
+
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+@app.on_event("shutdown")
+async def shutdown_db_client():
+    client.close()
