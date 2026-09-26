@@ -80,3 +80,17 @@ memory/test_credentials.md
 
 # Mobile development
 android-sdk/
+
+# XRAS private environment files
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Local Python environment
+**/.venv/
+**/venv/
+
+# Local backup files
+backend/server_önceki.py
+backend/server_onceki.pyfrontend/node_modules/.cache/default-development/1.pack

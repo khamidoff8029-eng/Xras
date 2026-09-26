@@ -178,12 +178,37 @@ async def get_tenant_doc(collection: str, doc_id: str, user: dict) -> dict:
         raise HTTPException(status_code=404, detail="Kayıt bulunamadı")
     return doc
 
-async def verify_branch_refs(user: dict, customer_id: str, branch_ids: List[str]):
-    if not branch_ids:
+async def verify_customer_refs(collection: str, customer_id: str, ids: List[str], label: str):
+    if not ids:
         return
-    count = await db.branches.count_documents({"id": {"$in": branch_ids}, "customer_id": customer_id})
-    if count != len(set(branch_ids)):
-        raise HTTPException(status_code=400, detail="Geçersiz şube referansı")
+    count = await db[collection].count_documents({"id": {"$in": ids}, "customer_id": customer_id})
+    if count != len(set(ids)):
+        raise HTTPException(status_code=400, detail=f"Geçersiz {label} referansı")
+
+async def verify_branch_refs(user: dict, customer_id: str, branch_ids: List[str]):
+    await verify_customer_refs("branches", customer_id, branch_ids, "şube")
+
+async def verify_target_refs(user: dict, customer_id: str, branch_ids: List[str], device_ids: List[str]):
+    await verify_branch_refs(user, customer_id, branch_ids)
+    await verify_customer_refs("devices", customer_id, device_ids, "cihaz")
+
+async def verify_schedule_ref(customer_id: str, schedule_type: str, ref_id: str):
+    if schedule_type not in ("playlist", "announcement"):
+        raise HTTPException(status_code=400, detail="type playlist veya announcement olmalı")
+    collection = "playlists" if schedule_type == "playlist" else "announcements"
+    await verify_customer_refs(collection, customer_id, [ref_id], "zamanlama")
+
+def device_target_query(device: dict) -> dict:
+    # Branch and device selections are a union. Broadcast only when BOTH are empty.
+    # Missing/null lists in older documents also mean no selection.
+    targets = [{"target_device_ids": device["id"]}]
+    if device.get("branch_id"):
+        targets.append({"target_branch_ids": device["branch_id"]})
+    targets.append({"$and": [
+        {"$or": [{"target_device_ids": {"$size": 0}}, {"target_device_ids": None}]},
+        {"$or": [{"target_branch_ids": {"$size": 0}}, {"target_branch_ids": None}]},
+    ]})
+    return {"$or": targets}
 
 # ---------- pydantic models ----------
 
@@ -441,9 +466,9 @@ async def list_devices(customer_id: Optional[str] = None, user: dict = Depends(g
     devices = await db.devices.find(q, {"_id": 0, "api_key": 0}).to_list(1000)
     for d in devices:
         d["status"] = effective_status(d)
-        br = await db.branches.find_one({"id": d.get("branch_id")}, {"_id": 0, "name": 1})
+        br = await db.branches.find_one({"id": d.get("branch_id"), "customer_id": d["customer_id"]}, {"_id": 0, "name": 1})
         d["branch_name"] = br["name"] if br else "—"
-        pl = await db.playlists.find_one({"id": d.get("current_playlist_id")}, {"_id": 0, "name": 1})
+        pl = await db.playlists.find_one({"id": d.get("current_playlist_id"), "customer_id": d["customer_id"]}, {"_id": 0, "name": 1})
         d["current_playlist"] = pl["name"] if pl else "—"
     return devices
 
@@ -471,7 +496,11 @@ async def create_device(body: DeviceIn, user: dict = Depends(get_current_user)):
 @api_router.patch("/devices/{did}")
 async def update_device(did: str, body: DeviceUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("devices", did, user)
-    upd = {k: v for k, v in body.model_dump().items() if v is not None}
+    upd = {k: v for k, v in body.model_dump(exclude_unset=True).items()
+           if v is not None or k in ("branch_id", "current_playlist_id")}
+    for field in ("branch_id", "current_playlist_id"):
+        if field in upd and not upd[field]:
+            upd[field] = None
     if "branch_id" in upd and upd["branch_id"]:
         br = await db.branches.find_one({"id": upd["branch_id"], "customer_id": doc["customer_id"]}, {"_id": 0})
         if not br:
@@ -479,6 +508,8 @@ async def update_device(did: str, body: DeviceUpdateIn, user: dict = Depends(get
         existing = await db.devices.find_one({"branch_id": upd["branch_id"], "id": {"$ne": did}})
         if existing:
             raise HTTPException(status_code=409, detail="Bu şubeye zaten cihaz atanmış")
+    if upd.get("current_playlist_id"):
+        await verify_customer_refs("playlists", doc["customer_id"], [upd["current_playlist_id"]], "çalma listesi")
     if "volume" in upd and not (0 <= upd["volume"] <= 100):
         raise HTTPException(status_code=400, detail="Ses 0-100 arasında olmalı")
     await db.devices.update_one({"id": did}, {"$set": upd})
@@ -554,7 +585,7 @@ async def list_playlists(customer_id: Optional[str] = None, user: dict = Depends
 async def get_playlist(pid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("playlists", pid, user)
     track_ids = doc.get("track_ids", [])
-    tracks = await db.tracks.find({"id": {"$in": track_ids}}, {"_id": 0}).to_list(2000)
+    tracks = await db.tracks.find({"id": {"$in": track_ids}, "customer_id": doc["customer_id"]}, {"_id": 0}).to_list(2000)
     order = {tid: i for i, tid in enumerate(track_ids)}
     doc["tracks"] = sorted(tracks, key=lambda t: order.get(t["id"], 999))
     doc["track_count"] = len(track_ids)
@@ -563,6 +594,7 @@ async def get_playlist(pid: str, user: dict = Depends(get_current_user)):
 @api_router.post("/playlists", status_code=201)
 async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
+    await verify_customer_refs("tracks", cid, body.track_ids, "parça")
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
     await db.playlists.insert_one(doc)
     doc.pop("_id", None)
@@ -571,6 +603,7 @@ async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_use
 @api_router.patch("/playlists/{pid}")
 async def update_playlist(pid: str, body: PlaylistIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("playlists", pid, user)
+    await verify_customer_refs("tracks", doc["customer_id"], body.track_ids, "parça")
     upd = body.model_dump(exclude={"customer_id"})
     await db.playlists.update_one({"id": doc["id"]}, {"$set": upd})
     return await db.playlists.find_one({"id": doc["id"]}, {"_id": 0})
@@ -593,7 +626,7 @@ async def list_announcements(customer_id: Optional[str] = None, user: dict = Dep
 @api_router.post("/announcements", status_code=201)
 async def create_announcement(body: AnnouncementIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
-    await verify_branch_refs(user, cid, body.target_branch_ids)
+    await verify_target_refs(user, cid, body.target_branch_ids, body.target_device_ids)
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
     await db.announcements.insert_one(doc)
     doc.pop("_id", None)
@@ -610,7 +643,7 @@ async def upload_announcement_audio(aid: str, file: UploadFile = File(...), user
 @api_router.patch("/announcements/{aid}")
 async def update_announcement(aid: str, body: AnnouncementIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
-    await verify_branch_refs(user, doc["customer_id"], body.target_branch_ids)
+    await verify_target_refs(user, doc["customer_id"], body.target_branch_ids, body.target_device_ids)
     upd = body.model_dump(exclude={"customer_id"})
     await db.announcements.update_one({"id": doc["id"]}, {"$set": upd})
     return await db.announcements.find_one({"id": doc["id"]}, {"_id": 0})
@@ -633,13 +666,8 @@ async def list_schedules(customer_id: Optional[str] = None, user: dict = Depends
 @api_router.post("/schedules", status_code=201)
 async def create_schedule(body: ScheduleIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
-    if body.type not in ("playlist", "announcement"):
-        raise HTTPException(status_code=400, detail="type playlist veya announcement olmalı")
-    ref_coll = "playlists" if body.type == "playlist" else "announcements"
-    ref = await db[ref_coll].find_one({"id": body.ref_id, "customer_id": cid}, {"_id": 0})
-    if not ref:
-        raise HTTPException(status_code=400, detail="Geçersiz referans")
-    await verify_branch_refs(user, cid, body.target_branch_ids)
+    await verify_schedule_ref(cid, body.type, body.ref_id)
+    await verify_target_refs(user, cid, body.target_branch_ids, body.target_device_ids)
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
     await db.schedules.insert_one(doc)
     doc.pop("_id", None)
@@ -648,7 +676,8 @@ async def create_schedule(body: ScheduleIn, user: dict = Depends(get_current_use
 @api_router.patch("/schedules/{sid}")
 async def update_schedule(sid: str, body: ScheduleIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("schedules", sid, user)
-    await verify_branch_refs(user, doc["customer_id"], body.target_branch_ids)
+    await verify_schedule_ref(doc["customer_id"], body.type, body.ref_id)
+    await verify_target_refs(user, doc["customer_id"], body.target_branch_ids, body.target_device_ids)
     upd = body.model_dump(exclude={"customer_id"})
     await db.schedules.update_one({"id": doc["id"]}, {"$set": upd})
     return await db.schedules.find_one({"id": doc["id"]}, {"_id": 0})
@@ -733,10 +762,10 @@ async def player_heartbeat(request: Request, device: dict = Depends(get_device_b
 async def player_config(device: dict = Depends(get_device_by_key)):
     playlist = None
     if device.get("current_playlist_id"):
-        playlist = await db.playlists.find_one({"id": device["current_playlist_id"]}, {"_id": 0})
+        playlist = await db.playlists.find_one({"id": device["current_playlist_id"], "customer_id": device["customer_id"]}, {"_id": 0})
     return {
         "device_id": device["id"], "name": device["name"],
-        "volume": device.get("volume", 50), "current_playlist_id": device.get("current_playlist_id"),
+        "volume": device.get("volume", 50), "current_playlist_id": playlist["id"] if playlist else None,
         "playlist": playlist,
     }
 
@@ -744,11 +773,11 @@ async def player_config(device: dict = Depends(get_device_by_key)):
 async def player_playlist(device: dict = Depends(get_device_by_key)):
     if not device.get("current_playlist_id"):
         return {"playlist": None, "tracks": []}
-    pl = await db.playlists.find_one({"id": device["current_playlist_id"]}, {"_id": 0})
+    pl = await db.playlists.find_one({"id": device["current_playlist_id"], "customer_id": device["customer_id"]}, {"_id": 0})
     if not pl or not pl.get("active"):
         return {"playlist": None, "tracks": []}
     track_ids = pl.get("track_ids", [])
-    tracks = await db.tracks.find({"id": {"$in": track_ids}}, {"_id": 0}).to_list(2000)
+    tracks = await db.tracks.find({"id": {"$in": track_ids}, "customer_id": device["customer_id"]}, {"_id": 0}).to_list(2000)
     order = {tid: i for i, tid in enumerate(track_ids)}
     out = []
     for t in sorted(tracks, key=lambda t: order.get(t["id"], 999)):
@@ -760,15 +789,14 @@ async def player_playlist(device: dict = Depends(get_device_by_key)):
 async def player_announcements(device: dict = Depends(get_device_by_key)):
     anns = await db.announcements.find(
         {"customer_id": device["customer_id"], "active": True,
-         "$or": [{"target_device_ids": device["id"]},
-                 {"target_branch_ids": device.get("branch_id")},
-                 {"target_device_ids": []}, {"target_branch_ids": []}]},
+         **device_target_query(device)},
         {"_id": 0},
     ).to_list(500)
     for a in anns:
         a["stream_url"] = f"/api/audio/announcement/{a['id']}" if a.get("has_file") else None
         a["schedules"] = await db.schedules.find(
-            {"customer_id": device["customer_id"], "type": "announcement", "ref_id": a["id"], "active": True},
+            {"customer_id": device["customer_id"], "type": "announcement", "ref_id": a["id"], "active": True,
+             **device_target_query(device)},
             {"_id": 0, "start_time": 1, "end_time": 1, "days": 1, "date": 1},
         ).to_list(50)
     return {"announcements": anns}
