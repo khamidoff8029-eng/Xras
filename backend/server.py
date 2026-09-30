@@ -447,10 +447,25 @@ async def update_user(uid: str, body: UserUpdateIn, user: dict = Depends(require
 async def list_branches(customer_id: Optional[str] = None, user: dict = Depends(get_current_user)):
     q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
     branches = await db.branches.find(q, {"_id": 0}).to_list(1000)
+
     for b in branches:
-        b["device"] = await db.devices.find_one({"branch_id": b["id"]}, {"_id": 0, "id": 1, "status": 1, "name": 1})
-        cust = await db.customers.find_one({"id": b["customer_id"]}, {"_id": 0, "name": 1})
+        b["device"] = await db.devices.find_one(
+            {"branch_id": b["id"]},
+            {"_id": 0, "id": 1, "status": 1, "name": 1}
+        )
+
+        cust = await db.customers.find_one(
+            {"id": b["customer_id"]},
+            {"_id": 0, "name": 1, "active": 1}
+        )
+
         b["customer_name"] = cust["name"] if cust else ""
+
+        customer_active = bool(cust and cust.get("active", True))
+        branch_active = b.get("active", True)
+
+        b["effective_active"] = customer_active and branch_active
+
     return branches
 
 @api_router.post("/branches", status_code=201)

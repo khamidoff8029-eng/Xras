@@ -189,10 +189,13 @@ export default function Branches() {
 
         {filtered.map((b) => {
 
-          const deviceStatus =
-            b.device?.status || "offline";
+  const deviceStatus =
+    b.device?.status || "offline";
 
-          return (
+  const branchActive =
+    b.effective_active ?? b.active;
+
+  return (
             <Card
               key={b.id}
               data-testid={`branch-card-${b.id}`}
@@ -201,7 +204,7 @@ export default function Branches() {
 
               <div
                 className={`absolute top-0 left-0 right-0 h-1 ${
-                  b.active
+                  branchActive
                     ? "bg-[#C5A059]"
                     : "bg-slate-300"
                 }`}
@@ -226,12 +229,12 @@ export default function Branches() {
                 {/* ŞUBE DURUMU */}
                 <Badge
                   className={`${
-                    b.active
+                    branchActive
                       ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
                       : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-100"
                   } border font-semibold text-[10px]`}
                 >
-                  {b.active ? "Aktif" : "Pasif"}
+                  {branchActive ? "Aktif" : "Pasif"}
                 </Badge>
 
               </div>
