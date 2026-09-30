@@ -471,8 +471,19 @@ async def list_branches(customer_id: Optional[str] = None, user: dict = Depends(
 @api_router.post("/branches", status_code=201)
 async def create_branch(body: BranchIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
-    doc = {"id": secrets.token_hex(8), "customer_id": cid, "name": body.name,
-           "city": body.city, "address": body.address, "active": body.active, "created_at": now_iso()}
+
+    active = body.active if user["role"] == "xras" else True
+
+    doc = {
+        "id": secrets.token_hex(8),
+        "customer_id": cid,
+        "name": body.name,
+        "city": body.city,
+        "address": body.address,
+        "active": active,
+        "created_at": now_iso(),
+    }
+
     await db.branches.insert_one(doc)
     doc.pop("_id", None)
     return doc
@@ -481,6 +492,10 @@ async def create_branch(body: BranchIn, user: dict = Depends(get_current_user)):
 async def update_branch(bid: str, body: BranchIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("branches", bid, user)
     upd = body.model_dump(exclude={"customer_id"})
+
+    if user["role"] != "xras":
+        upd.pop("active", None)
+
     await db.branches.update_one({"id": doc["id"]}, {"$set": upd})
     return await db.branches.find_one({"id": doc["id"]}, {"_id": 0})
 

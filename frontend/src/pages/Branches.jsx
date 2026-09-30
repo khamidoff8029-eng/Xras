@@ -128,11 +128,15 @@ export default function Branches() {
       label: "Adres",
     },
 
-    {
-      key: "active",
-      label: "Aktif",
-      type: "switch",
-    },
+    ...(isAdmin
+  ? [
+      {
+        key: "active",
+        label: "Aktif",
+        type: "switch",
+      },
+    ]
+  : []),
   ];
 
 
@@ -226,16 +230,18 @@ export default function Branches() {
                 </div>
 
 
-                {/* ŞUBE DURUMU */}
-                <Badge
-                  className={`${
-                    branchActive
-                      ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
-                      : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-100"
-                  } border font-semibold text-[10px]`}
-                >
-                  {branchActive ? "Aktif" : "Pasif"}
-                </Badge>
+               {/* ŞUBE DURUMU - SADECE XRAS */}
+{isAdmin && (
+  <Badge
+    className={`${
+      branchActive
+        ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+        : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-100"
+    } border font-semibold text-[10px]`}
+  >
+    {branchActive ? "Aktif" : "Pasif"}
+  </Badge>
+)}
 
               </div>
 

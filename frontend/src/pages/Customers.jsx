@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -36,11 +37,17 @@ const customerFields = [
   { key: "contact_name", label: "Yetkili Adı" },
   { key: "contact_email", label: "Yetkili E-posta" },
   { key: "contact_phone", label: "Telefon" },
-  { key: "active", label: "Aktif", type: "switch" },
+
 ];
 
 
 export default function Customers() {
+  const { isAdmin } = useAuth();
+  
+  const fields = isAdmin
+  ? [...customerFields, { key: "active", label: "Aktif", type: "switch" }]
+  : customerFields;
+
   const [customers, setCustomers] = useState([]);
   const [q, setQ] = useState("");
   const [dlg, setDlg] = useState({
@@ -229,9 +236,11 @@ export default function Customers() {
                   Cihazlar
                 </TableHead>
 
+                {isAdmin && (
                 <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Durum
+                Durum
                 </TableHead>
+                )}
 
                 <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500 text-right">
                   İşlemler
@@ -322,19 +331,19 @@ export default function Customers() {
                   </TableCell>
 
 
-                  <TableCell>
-
-                    <Badge
-                      className={`${
-                        c.active
-                          ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
-                          : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-100"
-                      } border font-semibold`}
-                    >
-                      {c.active ? "Aktif" : "Pasif"}
-                    </Badge>
-
-                  </TableCell>
+                  {isAdmin && (
+  <TableCell>
+    <Badge
+      className={`${
+        c.active
+          ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+          : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-100"
+      } border font-semibold`}
+    >
+      {c.active ? "Aktif" : "Pasif"}
+    </Badge>
+  </TableCell>
+)}
 
 
                   <TableCell className="text-right">
@@ -409,7 +418,7 @@ export default function Customers() {
             ? "Yeni Müşteri"
             : "Müşteriyi Düzenle"
         }
-        fields={customerFields}
+        fields={fields}
         initial={dlg.data}
         onSubmit={submitCustomer}
         testid="customer-form-dialog"
