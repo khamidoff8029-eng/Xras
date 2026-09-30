@@ -367,6 +367,16 @@ async def list_customers(user: dict = Depends(require_xras)):
 async def create_customer(body: CustomerIn, user: dict = Depends(require_xras)):
     doc = {"id": secrets.token_hex(8), **body.model_dump(), "created_at": now_iso()}
     await db.customers.insert_one(doc)
+    branch_doc = {
+    "id": secrets.token_hex(8),
+    "customer_id": doc["id"],
+    "name": "Merkez Şube",
+    "city": "",
+    "address": "",
+    "active": True,
+    "created_at": now_iso(),
+    }
+    await db.branches.insert_one(branch_doc)
     doc.pop("_id", None)
     return doc
 
