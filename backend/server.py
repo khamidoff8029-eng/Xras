@@ -388,11 +388,22 @@ async def update_customer(cid: str, body: CustomerIn, user: dict = Depends(requi
     return await db.customers.find_one({"id": cid}, {"_id": 0})
 
 @api_router.delete("/customers/{cid}")
-async def deactivate_customer(cid: str, user: dict = Depends(require_xras)):
-    res = await db.customers.update_one({"id": cid}, {"$set": {"active": False}})
-    if res.matched_count == 0:
+async def delete_customer(cid: str, user: dict = Depends(require_xras)):
+    customer = await db.customers.find_one({"id": cid}, {"_id": 0})
+    if not customer:
         raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
-    await db.users.update_many({"customer_id": cid, "role": "manager"}, {"$set": {"active": False}})
+
+    device = await db.devices.find_one({"customer_id": cid}, {"_id": 0})
+    if device:
+        raise HTTPException(
+            status_code=409,
+            detail="Müşteriye atanmış cihaz var. Önce cihazı kaldırın."
+        )
+
+    await db.branches.delete_many({"customer_id": cid})
+    await db.users.delete_many({"customer_id": cid, "role": "manager"})
+    await db.customers.delete_one({"id": cid})
+
     return {"ok": True}
 
 # ---------- users / managers (xras only) ----------
