@@ -777,12 +777,25 @@ async def delete_schedule(sid: str, user: dict = Depends(get_current_user)):
 
 # ---------- audio streaming ----------
 
+async def require_active_device_scope(device: dict):
+    customer = await db.customers.find_one({"id": device["customer_id"]}, {"_id": 0, "id": 1, "active": 1})
+    if not customer or not customer.get("active", True):
+        raise HTTPException(status_code=403, detail="Müşteri aktif değil")
+    if device.get("branch_id"):
+        branch = await db.branches.find_one(
+            {"id": device["branch_id"], "customer_id": device["customer_id"]},
+            {"_id": 0, "id": 1, "active": 1},
+        )
+        if not branch or not branch.get("active", True):
+            raise HTTPException(status_code=403, detail="Şube aktif değil")
+
 async def get_audio_principal(request: Request) -> dict:
     key = request.headers.get("X-Device-Key", "")
     if key:
         device = await db.devices.find_one({"api_key": key}, {"_id": 0})
         if not device or not device.get("activated"):
             raise HTTPException(status_code=401, detail="Geçersiz cihaz anahtarı")
+        await require_active_device_scope(device)
         return {"kind": "device", "customer_id": device["customer_id"]}
     auth = request.headers.get("Authorization", "")
     token = auth[7:] if auth.startswith("Bearer ") else request.query_params.get("auth")
@@ -833,6 +846,7 @@ async def get_device_by_key(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Geçersiz cihaz anahtarı")
     if not device.get("activated"):
         raise HTTPException(status_code=403, detail="Cihaz aktif değil")
+    await require_active_device_scope(device)
     return device
 
 @api_router.post("/player/heartbeat")
