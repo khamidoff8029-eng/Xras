@@ -150,32 +150,68 @@ async def get_current_user(request: Request) -> dict:
     user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
     if not user or not user.get("active", True):
         raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı veya pasif")
+    if user.get("role") not in ("xras", "manager"):
+        raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok")
     return user
 
 def require_xras(user: dict = Depends(get_current_user)) -> dict:
-    if user["role"] != "xras":
+    if user.get("role") != "xras":
         raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok")
     return user
 
 def tenant_query(user: dict, extra: dict = None) -> dict:
     q = dict(extra or {})
-    if user["role"] == "manager":
-        q["customer_id"] = user["customer_id"]
-    return q
+    role = user.get("role")
+
+    if role == "xras":
+        return q
+
+    if role == "manager":
+        customer_id = user.get("customer_id")
+        if not customer_id:
+            raise HTTPException(status_code=403, detail="Müşteri yetkisi bulunamadı")
+        q["customer_id"] = customer_id
+        return q
+
+    raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok")
+
 
 def resolve_customer_id(user: dict, body_customer_id: Optional[str]) -> str:
-    if user["role"] == "manager":
-        return user["customer_id"]
-    if not body_customer_id:
-        raise HTTPException(status_code=400, detail="customer_id zorunludur")
-    return body_customer_id
+    role = user.get("role")
+
+    if role == "manager":
+        customer_id = user.get("customer_id")
+        if not customer_id:
+            raise HTTPException(status_code=403, detail="Müşteri yetkisi bulunamadı")
+        return customer_id
+
+    if role == "xras":
+        if not body_customer_id:
+            raise HTTPException(status_code=400, detail="customer_id zorunludur")
+        return body_customer_id
+
+    raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok")
+
 
 async def get_tenant_doc(collection: str, doc_id: str, user: dict) -> dict:
+    role = user.get("role")
+
+    if role not in ("xras", "manager"):
+        raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok")
+
     doc = await db[collection].find_one({"id": doc_id}, {"_id": 0})
+
     if not doc:
         raise HTTPException(status_code=404, detail="Kayıt bulunamadı")
-    if user["role"] == "manager" and doc.get("customer_id") != user["customer_id"]:
-        raise HTTPException(status_code=404, detail="Kayıt bulunamadı")
+
+    if role == "manager":
+        customer_id = user.get("customer_id")
+        if not customer_id:
+            raise HTTPException(status_code=403, detail="Müşteri yetkisi bulunamadı")
+
+        if doc.get("customer_id") != customer_id:
+            raise HTTPException(status_code=404, detail="Kayıt bulunamadı")
+
     return doc
 
 async def verify_customer_refs(collection: str, customer_id: str, ids: List[str], label: str):
