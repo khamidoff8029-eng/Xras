@@ -1,0 +1,18 @@
+# Frontend only. Existing backend service and its environment remain separate.
+services:
+  - type: web
+    name: xras-1
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: build
+    routes:
+      # Explicit SPA pages preserve genuine /api and missing asset 404 responses.
+      - { type: rewrite, source: /giris, destination: /index.html }
+      - { type: rewrite, source: /musteriler, destination: /index.html }
+      - { type: rewrite, source: /subeler, destination: /index.html }
+      - { type: rewrite, source: /cihazlar, destination: /index.html }
+      - { type: rewrite, source: /muzik, destination: /index.html }
+      - { type: rewrite, source: /anonslar, destination: /index.html }
+      - { type: rewrite, source: /zamanlama, destination: /index.html }
+      - { type: rewrite, source: /ayarlar, destination: /index.html }

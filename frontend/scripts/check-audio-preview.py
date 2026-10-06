@@ -30,6 +30,15 @@ def check(browser, role):
         const NativeAudio = window.Audio;
         window.Audio = function(src) {
             const audio = new NativeAudio(src);
+            const play = audio.play.bind(audio);
+            audio.play = function() {
+                window.previewPlayActivation = navigator.userActivation.isActive;
+                if (window.previewBlockNextPlay) {
+                    window.previewBlockNextPlay = false;
+                    return Promise.reject(new DOMException('Test Safari gesture restriction', 'NotAllowedError'));
+                }
+                return play();
+            };
             window.previewAudios.push(audio);
             return audio;
         };
@@ -133,6 +142,20 @@ def check(browser, role):
     page.get_by_text("Ses dosyası yüklenemedi", exact=True).wait_for()
     label(a, "Önizle")
     clean()
+    # Safari policy rejection retains the downloaded blob for a direct click retry.
+    mode = "normal"
+    page.evaluate("window.previewBlockNextPlay = true")
+    a.click()
+    page.get_by_text("Ses hazır. Oynatmak için Önizle'ye tekrar dokunun.", exact=True).wait_for()
+    label(a, "Önizle")
+    assert page.evaluate("previewBlobs.size") == 1
+    count = page.evaluate("previewAudios.length")
+    a.click()
+    label(a, "Durdur")
+    assert page.evaluate("previewPlayActivation") is True
+    assert page.evaluate("previewAudios.length") == count
+    a.click()
+    clean()
     mode = "hold"
     a.click()
     page.wait_for_timeout(150)
@@ -145,7 +168,7 @@ def check(browser, role):
     assert not errors, errors
     assert page.evaluate("previewRejections") == []
     context.close()
-    print(f"PASS {role}: play, stop, restart, switch, natural end, cancel download, late response, unmount, failed download")
+    print(f"PASS {role}: play, stop, restart, switch, natural end, cancel download, late response, unmount, failed download, Safari permission retry")
 
 
 if __name__ == "__main__":

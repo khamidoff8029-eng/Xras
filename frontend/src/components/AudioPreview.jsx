@@ -16,8 +16,29 @@ export function AudioPreviewButton({ url, testid, size = "sm" }) {
     return () => previewRef.current?.stop(false);
   }, [url]);
 
+  const playPreview = async (preview) => {
+    try {
+      // On retry this executes directly in the click handler, before any await.
+      await preview.audio.play();
+      if (!preview.disposed) setState("playing");
+    } catch (error) {
+      if (preview.disposed) return;
+      if (error?.name === "NotAllowedError") {
+        setState("ready");
+        toast.info("Ses hazır. Oynatmak için Önizle'ye tekrar dokunun.");
+      } else {
+        preview.stop();
+        toast.error("Ses oynatılamadı.");
+      }
+    }
+  };
+
   const toggle = async () => {
     if (previewRef.current) {
+      if (state === "ready") {
+        await playPreview(previewRef.current);
+        return;
+      }
       previewRef.current.stop();
       return;
     }
@@ -59,10 +80,9 @@ export function AudioPreviewButton({ url, testid, size = "sm" }) {
       a.onerror = () => {
         if (preview.disposed) return;
         preview.stop();
-        toast.error("Ses dosyası yüklenemedi");
+        toast.error("Ses oynatılamadı.");
       };
-      await a.play();
-      if (!preview.disposed) setState("playing");
+      await playPreview(preview);
     } catch {
       if (preview.disposed) return;
       preview.stop();
