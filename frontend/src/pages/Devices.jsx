@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -14,6 +15,7 @@ import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
 const fmtSeen = (iso) => (iso ? new Date(iso).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" }) : "—");
 
 export default function Devices() {
+  const { isAdmin } = useAuth();
   const [devices, setDevices] = useState([]);
   const [branches, setBranches] = useState([]);
   const [playlists, setPlaylists] = useState([]);
@@ -44,7 +46,13 @@ export default function Devices() {
   const submit = async (form) => {
     try {
       if (dlg.mode === "create") {
+        const branch = branches.find((b) => b.id === form.branch_id);
+        if (isAdmin && !branch?.customer_id) {
+          toast.error("Lütfen müşterisi belirli bir şube seçin.");
+          return;
+        }
         const res = await api.post("/devices", {
+          ...(isAdmin ? { customer_id: branch.customer_id } : {}),
           name: form.name,
           branch_id: form.branch_id || null,
           volume: form.volume ?? 50,
