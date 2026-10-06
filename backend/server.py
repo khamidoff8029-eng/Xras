@@ -863,15 +863,25 @@ async def get_audio_principal(request: Request) -> dict:
         payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Geçersiz token")
+    if payload.get("type") != "access" or not payload.get("sub"):
+        raise HTTPException(status_code=401, detail="Geçersiz token")
     user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
     if not user or not user.get("active", True):
         raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+    if user.get("role") not in ("xras", "manager"):
+        raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok")
+    if user["role"] == "manager" and not user.get("customer_id"):
+        raise HTTPException(status_code=403, detail="Müşteri yetkisi bulunamadı")
     return {"kind": "user", "customer_id": user.get("customer_id"), "role": user["role"]}
 
 def check_audio_access(principal: dict, owner_customer_id: str):
     if principal.get("kind") == "user" and principal.get("role") == "xras":
         return
-    if principal.get("customer_id") != owner_customer_id:
+    if principal.get("kind") not in ("user", "device") or (
+        principal.get("kind") == "user" and principal.get("role") != "manager"
+    ):
+        raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok")
+    if not principal.get("customer_id") or principal["customer_id"] != owner_customer_id:
         raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
 
 async def stream_owner_file(collection: str, doc_id: str, owner_type: str, principal: dict):
@@ -879,7 +889,10 @@ async def stream_owner_file(collection: str, doc_id: str, owner_type: str, princ
     if not doc or not doc.get("storage_path"):
         raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
     check_audio_access(principal, doc["customer_id"])
-    frec = await db.files.find_one({"owner_type": owner_type, "owner_id": doc_id, "is_deleted": False}, {"_id": 0})
+    frec = await db.files.find_one({
+        "owner_type": owner_type, "owner_id": doc_id, "customer_id": doc["customer_id"],
+        "storage_path": doc["storage_path"], "is_deleted": False,
+    }, {"_id": 0})
     if not frec:
         raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
     data, ct = get_object(doc["storage_path"])
