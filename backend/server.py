@@ -330,6 +330,25 @@ class ScheduleIn(BaseModel):
     active: bool = True
     customer_id: Optional[str] = None
 
+# PATCH permits omission of create-required fields, but still rejects explicit null.
+class CustomerUpdateIn(CustomerIn):
+    name: str = Field(default=None)
+
+class BranchUpdateIn(BranchIn):
+    name: str = Field(default=None)
+
+class PlaylistUpdateIn(PlaylistIn):
+    name: str = Field(default=None)
+
+class AnnouncementUpdateIn(AnnouncementIn):
+    name: str = Field(default=None)
+
+class ScheduleUpdateIn(ScheduleIn):
+    title: str = Field(default=None)
+    type: str = Field(default=None)
+    ref_id: str = Field(default=None)
+    start_time: str = Field(default=None)
+
 # ---------- auth ----------
 
 @api_router.post("/auth/login")
@@ -417,8 +436,8 @@ async def create_customer(body: CustomerIn, user: dict = Depends(require_xras)):
     return doc
 
 @api_router.patch("/customers/{cid}")
-async def update_customer(cid: str, body: CustomerIn, user: dict = Depends(require_xras)):
-    res = await db.customers.update_one({"id": cid}, {"$set": body.model_dump()})
+async def update_customer(cid: str, body: CustomerUpdateIn, user: dict = Depends(require_xras)):
+    res = await db.customers.update_one({"id": cid}, {"$set": body.model_dump(exclude_unset=True)})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
     return await db.customers.find_one({"id": cid}, {"_id": 0})
@@ -467,7 +486,7 @@ async def create_manager(body: ManagerIn, user: dict = Depends(require_xras)):
 
 @api_router.patch("/users/{uid}")
 async def update_user(uid: str, body: UserUpdateIn, user: dict = Depends(require_xras)):
-    upd = {k: v for k, v in body.model_dump().items() if v is not None}
+    upd = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
     if "password" in upd:
         upd["password_hash"] = hash_password(upd.pop("password"))
     if not upd:
@@ -525,9 +544,9 @@ async def create_branch(body: BranchIn, user: dict = Depends(get_current_user)):
     return doc
 
 @api_router.patch("/branches/{bid}")
-async def update_branch(bid: str, body: BranchIn, user: dict = Depends(get_current_user)):
+async def update_branch(bid: str, body: BranchUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("branches", bid, user)
-    upd = body.model_dump(exclude={"customer_id"})
+    upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
 
     if user["role"] != "xras":
         upd.pop("active", None)
@@ -688,10 +707,11 @@ async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_use
     return doc
 
 @api_router.patch("/playlists/{pid}")
-async def update_playlist(pid: str, body: PlaylistIn, user: dict = Depends(get_current_user)):
+async def update_playlist(pid: str, body: PlaylistUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("playlists", pid, user)
-    await verify_customer_refs("tracks", doc["customer_id"], body.track_ids, "parça")
-    upd = body.model_dump(exclude={"customer_id"})
+    upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
+    if "track_ids" in upd:
+        await verify_customer_refs("tracks", doc["customer_id"], upd["track_ids"], "parça")
     await db.playlists.update_one({"id": doc["id"]}, {"$set": upd})
     return await db.playlists.find_one({"id": doc["id"]}, {"_id": 0})
 
@@ -728,10 +748,11 @@ async def upload_announcement_audio(aid: str, file: UploadFile = File(...), user
     return await db.announcements.find_one({"id": aid}, {"_id": 0})
 
 @api_router.patch("/announcements/{aid}")
-async def update_announcement(aid: str, body: AnnouncementIn, user: dict = Depends(get_current_user)):
+async def update_announcement(aid: str, body: AnnouncementUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
-    await verify_target_refs(user, doc["customer_id"], body.target_branch_ids, body.target_device_ids)
-    upd = body.model_dump(exclude={"customer_id"})
+    upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
+    if "target_branch_ids" in upd or "target_device_ids" in upd:
+        await verify_target_refs(user, doc["customer_id"], upd.get("target_branch_ids", []), upd.get("target_device_ids", []))
     await db.announcements.update_one({"id": doc["id"]}, {"$set": upd})
     return await db.announcements.find_one({"id": doc["id"]}, {"_id": 0})
 
@@ -761,11 +782,13 @@ async def create_schedule(body: ScheduleIn, user: dict = Depends(get_current_use
     return doc
 
 @api_router.patch("/schedules/{sid}")
-async def update_schedule(sid: str, body: ScheduleIn, user: dict = Depends(get_current_user)):
+async def update_schedule(sid: str, body: ScheduleUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("schedules", sid, user)
-    await verify_schedule_ref(doc["customer_id"], body.type, body.ref_id)
-    await verify_target_refs(user, doc["customer_id"], body.target_branch_ids, body.target_device_ids)
-    upd = body.model_dump(exclude={"customer_id"})
+    upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
+    if "type" in upd or "ref_id" in upd:
+        await verify_schedule_ref(doc["customer_id"], upd.get("type", doc["type"]), upd.get("ref_id", doc["ref_id"]))
+    if "target_branch_ids" in upd or "target_device_ids" in upd:
+        await verify_target_refs(user, doc["customer_id"], upd.get("target_branch_ids", []), upd.get("target_device_ids", []))
     await db.schedules.update_one({"id": doc["id"]}, {"$set": upd})
     return await db.schedules.find_one({"id": doc["id"]}, {"_id": 0})
 
