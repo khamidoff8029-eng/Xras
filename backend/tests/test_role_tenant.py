@@ -26,6 +26,7 @@ class RoleTenantTests(unittest.TestCase):
     def setUp(self):
         self.db = MagicMock()
         self.db.users.find_one = AsyncMock()
+        self.db.customers.find_one = AsyncMock(return_value={"id": "customer"})
         self.collection = MagicMock()
         self.collection.find_one = AsyncMock()
         self.db.__getitem__.return_value = self.collection

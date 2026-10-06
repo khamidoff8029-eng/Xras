@@ -11,6 +11,17 @@ import requests
 import bcrypt
 import jwt
 import secrets
+import re
+import struct
+from io import BytesIO
+from urllib.parse import unquote
+from pymongo.errors import DuplicateKeyError
+from mutagen.mp3 import MP3
+from mutagen.wave import WAVE
+from mutagen.mp4 import MP4
+from mutagen.aac import AAC
+from mutagen.oggvorbis import OggVorbis
+from mutagen.oggopus import OggOpus
 from datetime import datetime, timezone, timedelta
 from pydantic import BaseModel, Field
 from typing import List, Optional
@@ -55,6 +66,7 @@ def init_storage(force: bool = False):
     return storage_key
 
 def put_object(path: str, data: bytes, content_type: str) -> dict:
+    validate_storage_path(path)
     key = init_storage()
     resp = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key, "Content-Type": content_type}, data=data, timeout=120)
     if resp.status_code == 404:
@@ -64,6 +76,7 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
     return resp.json()
 
 def get_object(path: str):
+    validate_storage_path(path)
     key = init_storage()
     resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
     if resp.status_code == 404:
@@ -76,18 +89,66 @@ ALLOWED_AUDIO_EXT = {"mp3", "wav", "m4a", "ogg", "aac"}
 AUDIO_MIME = {"mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4", "ogg": "audio/ogg", "aac": "audio/aac"}
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 
+def validate_storage_path(path: str):
+    if not isinstance(path, str) or not path.startswith(f"{APP_NAME}/audio/"):
+        raise HTTPException(status_code=400, detail="Geçersiz ses dosyası yolu")
+    decoded = unquote(path)
+    if decoded != path or "\\" in path or not re.fullmatch(r"[A-Za-z0-9_./-]+", path):
+        raise HTTPException(status_code=400, detail="Geçersiz ses dosyası yolu")
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        raise HTTPException(status_code=400, detail="Geçersiz ses dosyası yolu")
+
+def validate_audio_content(data: bytes, ext: str):
+    if ext == "wav":
+        try:
+            if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+                raise ValueError("Missing WAV container")
+            end = struct.unpack_from("<I", data, 4)[0] + 8
+            if end > len(data):
+                raise ValueError("Truncated WAV container")
+            offset = 12
+            has_frames = False
+            while offset + 8 <= end:
+                size = struct.unpack_from("<I", data, offset + 4)[0]
+                if offset + 8 + size > end:
+                    raise ValueError("Truncated WAV chunk")
+                if data[offset:offset + 4] == b"data" and size > 0:
+                    has_frames = True
+                offset += 8 + size + (size % 2)
+            if not has_frames:
+                raise ValueError("Missing WAV audio frames")
+        except Exception:
+            raise HTTPException(status_code=400, detail="Geçersiz WAV ses içeriği")
+    parsers = {"mp3": (MP3,), "wav": (WAVE,), "m4a": (MP4,),
+               "aac": (AAC,), "ogg": (OggVorbis, OggOpus)}
+    for parser in parsers[ext]:
+        try:
+            audio = parser(BytesIO(data))
+            if audio.info.length > 0 and audio.info.channels > 0 and audio.info.sample_rate > 0:
+                return
+        except Exception:
+            continue
+    raise HTTPException(status_code=400, detail="Geçersiz veya desteklenmeyen ses içeriği")
+
 async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str, owner_id: str) -> dict:
     name = file.filename or ""
+    if not name or any(c in name for c in ("/", "\\", ":")) or any(ord(c) < 32 or ord(c) == 127 for c in name) or unquote(name) != name or name in (".", ".."):
+        raise HTTPException(status_code=400, detail="Geçersiz dosya adı")
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if ext not in ALLOWED_AUDIO_EXT:
         raise HTTPException(status_code=400, detail="Desteklenmeyen dosya türü. MP3, WAV, M4A, OGG, AAC desteklenir.")
-    data = await file.read()
+    data = await file.read(MAX_AUDIO_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Dosya boş")
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(status_code=400, detail="Dosya 25MB sınırını aşıyor")
+    validate_audio_content(data, ext)
     path = f"{APP_NAME}/audio/{customer_id}/{uuid.uuid4().hex}.{ext}"
+    validate_storage_path(path)
     result = put_object(path, data, AUDIO_MIME[ext])
+    validate_storage_path(result["path"])
+    if result["path"] != path:
+        raise HTTPException(status_code=502, detail="Storage dosya yolu eşleşmedi")
     fdoc = {
         "id": secrets.token_hex(8), "storage_path": result["path"], "customer_id": customer_id,
         "owner_type": owner_type, "owner_id": owner_id, "original_filename": name,
@@ -229,6 +290,23 @@ async def verify_customer_refs(collection: str, customer_id: str, ids: List[str]
     if count != len(set(ids)):
         raise HTTPException(status_code=400, detail=f"Geçersiz {label} referansı")
 
+async def require_customer(customer_id: str):
+    if not await db.customers.find_one({"id": customer_id}, {"_id": 0, "id": 1}):
+        raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
+
+async def remove_target_reference(customer_id: str, field: str, target_id: str):
+    # Removing the final explicit target must not turn targeted content into a broadcast.
+    branches = {"$filter": {"input": {"$ifNull": ["$target_branch_ids", []]}, "as": "id",
+                            "cond": {"$ne": ["$$id", target_id]}}} if field == "target_branch_ids" else {"$ifNull": ["$target_branch_ids", []]}
+    devices = {"$filter": {"input": {"$ifNull": ["$target_device_ids", []]}, "as": "id",
+                           "cond": {"$ne": ["$$id", target_id]}}} if field == "target_device_ids" else {"$ifNull": ["$target_device_ids", []]}
+    for collection in ("announcements", "schedules"):
+        await db[collection].update_many({"customer_id": customer_id, field: target_id}, [{"$set": {
+            field: branches if field == "target_branch_ids" else devices,
+            "active": {"$cond": [{"$and": [{"$eq": [{"$size": branches}, 0]}, {"$eq": [{"$size": devices}, 0]}]},
+                                  False, {"$ifNull": ["$active", True]}]},
+        }}])
+
 async def verify_branch_refs(user: dict, customer_id: str, branch_ids: List[str]):
     await verify_customer_refs("branches", customer_id, branch_ids, "şube")
 
@@ -363,25 +441,52 @@ class ScheduleUpdateIn(ScheduleIn):
 async def login(payload: LoginIn, request: Request):
     email = payload.email.strip().lower()
     identifier = email
+    current_time = datetime.now(timezone.utc)
     attempt = await db.login_attempts.find_one({"identifier": identifier})
     if attempt:
         locked_until = attempt.get("locked_until")
-        if attempt.get("count", 0) >= 5 and locked_until and locked_until > now_iso():
+        if isinstance(locked_until, str):
+            locked_until = datetime.fromisoformat(locked_until)
+        if locked_until and locked_until.tzinfo is None:
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+        if attempt.get("count", 0) >= 5 and locked_until and locked_until > current_time:
             raise HTTPException(status_code=429, detail="Çok fazla başarısız deneme. 15 dakika bekleyin.")
-        if locked_until and locked_until <= now_iso():
-            await db.login_attempts.delete_one({"identifier": identifier})
+        if locked_until and locked_until <= current_time:
+            await db.login_attempts.delete_one({"_id": attempt["_id"], "count": attempt.get("count"),
+                                                "locked_until": attempt.get("locked_until")})
+            attempt = None
+        elif isinstance(attempt.get("locked_until"), str):
+            await db.login_attempts.update_one(
+                {"_id": attempt["_id"], "locked_until": attempt["locked_until"]},
+                {"$set": {"locked_until": locked_until}},
+            )
+            attempt["locked_until"] = locked_until
     user = await db.users.find_one({"email": email}, {"_id": 0})
     if not user or not verify_password(payload.password, user["password_hash"]):
-        await db.login_attempts.update_one(
-            {"identifier": identifier},
-            {"$set": {"locked_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()},
-             "$inc": {"count": 1}},
-            upsert=True,
-        )
+        update = [{"$set": {
+            "identifier": {"$literal": identifier},
+            "count": {"$cond": [{"$gt": [{"$ifNull": ["$locked_until", current_time]}, current_time]},
+                                  {"$add": [{"$ifNull": ["$count", 0]}, 1]}, 1]},
+            "locked_until": {"$cond": [{"$gt": [{"$ifNull": ["$locked_until", current_time]}, current_time]},
+                                         "$locked_until", current_time + timedelta(minutes=15)]},
+        }}]
+        try:
+            await db.login_attempts.update_one({"identifier": identifier}, update, upsert=True)
+        except DuplicateKeyError:
+            await db.login_attempts.update_one({"identifier": identifier}, update)
         raise HTTPException(status_code=401, detail="E-posta veya şifre hatalı")
     if not user.get("active", True):
         raise HTTPException(status_code=403, detail="Hesabınız pasif durumda")
-    await db.login_attempts.delete_one({"identifier": identifier})
+    if attempt:
+        await db.login_attempts.delete_one({"_id": attempt["_id"], "count": attempt.get("count"),
+                                            "locked_until": attempt.get("locked_until")})
+    latest = await db.login_attempts.find_one({"identifier": identifier})
+    if latest and latest.get("count", 0) >= 5:
+        until = latest.get("locked_until")
+        if isinstance(until, str):
+            until = datetime.fromisoformat(until)
+        if until and until.replace(tzinfo=timezone.utc) > datetime.now(timezone.utc):
+            raise HTTPException(status_code=429, detail="Çok fazla başarısız deneme. 15 dakika bekleyin.")
     token = create_access_token(user["id"], user["email"])
     return {"access_token": token, "token_type": "bearer", "user": public_user(user)}
 
@@ -463,7 +568,12 @@ async def delete_customer(cid: str, user: dict = Depends(require_xras)):
             detail="Müşteriye atanmış cihaz var. Önce cihazı kaldırın."
         )
 
+    await db.files.update_many({"customer_id": cid}, {"$set": {"is_deleted": True}})
     await db.branches.delete_many({"customer_id": cid})
+    for collection in ("playlists", "tracks", "announcements", "schedules"):
+        await db[collection].delete_many({"customer_id": cid})
+    managers = await db.users.find({"customer_id": cid, "role": "manager"}, {"_id": 0, "email": 1}).to_list(None)
+    await db.login_attempts.delete_many({"identifier": {"$in": [u["email"] for u in managers]}})
     await db.users.delete_many({"customer_id": cid, "role": "manager"})
     await db.customers.delete_one({"id": cid})
 
@@ -534,6 +644,7 @@ async def list_branches(customer_id: Optional[str] = None, user: dict = Depends(
 @api_router.post("/branches", status_code=201)
 async def create_branch(body: BranchIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
+    await require_customer(cid)
 
     active = body.active if user["role"] == "xras" else True
 
@@ -568,6 +679,7 @@ async def delete_branch(bid: str, user: dict = Depends(get_current_user)):
     device = await db.devices.find_one({"branch_id": doc["id"]}, {"_id": 0})
     if device:
         raise HTTPException(status_code=409, detail="Şubeye atanmış cihaz var. Önce cihazı kaldırın.")
+    await remove_target_reference(doc["customer_id"], "target_branch_ids", doc["id"])
     await db.branches.delete_one({"id": doc["id"]})
     return {"ok": True}
 
@@ -589,6 +701,7 @@ async def list_devices(customer_id: Optional[str] = None, user: dict = Depends(g
 @api_router.post("/devices", status_code=201)
 async def create_device(body: DeviceIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
+    await require_customer(cid)
     if body.branch_id:
         br = await db.branches.find_one({"id": body.branch_id, "customer_id": cid}, {"_id": 0})
         if not br:
@@ -603,7 +716,10 @@ async def create_device(body: DeviceIn, user: dict = Depends(get_current_user)):
         "current_playlist_id": None, "volume": body.volume, "activated": body.activated,
         "api_key": api_key, "created_at": now_iso(),
     }
-    await db.devices.insert_one(doc)
+    try:
+        await db.devices.insert_one(doc)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="Bu şubeye zaten cihaz atanmış")
     out = {k: v for k, v in doc.items() if k not in ("_id",)}
     return out  # api_key returned once
 
@@ -626,7 +742,10 @@ async def update_device(did: str, body: DeviceUpdateIn, user: dict = Depends(get
         await verify_customer_refs("playlists", doc["customer_id"], [upd["current_playlist_id"]], "çalma listesi")
     if "volume" in upd and not (0 <= upd["volume"] <= 100):
         raise HTTPException(status_code=400, detail="Ses 0-100 arasında olmalı")
-    await db.devices.update_one({"id": did}, {"$set": upd})
+    try:
+        await db.devices.update_one({"id": did}, {"$set": upd})
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="Bu şubeye zaten cihaz atanmış")
     return await db.devices.find_one({"id": did}, {"_id": 0, "api_key": 0})
 
 @api_router.post("/devices/{did}/rotate-key")
@@ -639,6 +758,7 @@ async def rotate_device_key(did: str, user: dict = Depends(get_current_user)):
 @api_router.delete("/devices/{did}")
 async def delete_device(did: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("devices", did, user)
+    await remove_target_reference(doc["customer_id"], "target_device_ids", doc["id"])
     await db.devices.delete_one({"id": doc["id"]})
     return {"ok": True}
 
@@ -652,6 +772,7 @@ async def list_tracks(customer_id: Optional[str] = None, user: dict = Depends(ge
 @api_router.post("/tracks", status_code=201)
 async def create_track(body: TrackIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
+    await require_customer(cid)
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
     await db.tracks.insert_one(doc)
     doc.pop("_id", None)
@@ -667,13 +788,23 @@ async def upload_track(
     user: dict = Depends(get_current_user),
 ):
     cid = resolve_customer_id(user, customer_id or None)
+    await require_customer(cid)
     tid = secrets.token_hex(8)
     meta = await save_audio_upload(file, cid, "track", tid)
     doc = {
         "id": tid, "customer_id": cid, "title": title or meta["original_filename"],
         "artist": artist, "duration": duration, **meta, "created_at": now_iso(),
     }
-    await db.tracks.insert_one(doc)
+    try:
+        await db.tracks.insert_one(doc)
+    except Exception:
+        try:
+            if not await db.tracks.find_one({"id": tid}, {"_id": 0, "id": 1}):
+                await db.files.update_many({"owner_type": "track", "owner_id": tid, "customer_id": cid},
+                                           {"$set": {"is_deleted": True}})
+        except Exception:
+            logging.getLogger(__name__).exception("Failed to clean up track upload")
+        raise
     doc.pop("_id", None)
     return doc
 
@@ -854,9 +985,10 @@ async def get_audio_principal(request: Request) -> dict:
         if not device or not device.get("activated"):
             raise HTTPException(status_code=401, detail="Geçersiz cihaz anahtarı")
         await require_active_device_scope(device)
-        return {"kind": "device", "customer_id": device["customer_id"]}
+        return {"kind": "device", "customer_id": device["customer_id"],
+                "device_id": device["id"], "branch_id": device.get("branch_id")}
     auth = request.headers.get("Authorization", "")
-    token = auth[7:] if auth.startswith("Bearer ") else request.query_params.get("auth")
+    token = auth[7:] if auth.startswith("Bearer ") else None
     if not token:
         raise HTTPException(status_code=401, detail="Kimlik doğrulama gerekli")
     try:
@@ -889,6 +1021,13 @@ async def stream_owner_file(collection: str, doc_id: str, owner_type: str, princ
     if not doc or not doc.get("storage_path"):
         raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
     check_audio_access(principal, doc["customer_id"])
+    if owner_type == "announcement" and principal.get("kind") == "device":
+        if not doc.get("active", True):
+            raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
+        branches = doc.get("target_branch_ids", [])
+        devices = doc.get("target_device_ids", [])
+        if (branches or devices) and principal.get("branch_id") not in branches and principal.get("device_id") not in devices:
+            raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
     frec = await db.files.find_one({
         "owner_type": owner_type, "owner_id": doc_id, "customer_id": doc["customer_id"],
         "storage_path": doc["storage_path"], "is_deleted": False,
@@ -935,6 +1074,8 @@ async def player_config(device: dict = Depends(get_device_by_key)):
     playlist = None
     if device.get("current_playlist_id"):
         playlist = await db.playlists.find_one({"id": device["current_playlist_id"], "customer_id": device["customer_id"]}, {"_id": 0})
+        if playlist and not playlist.get("active"):
+            playlist = None
     return {
         "device_id": device["id"], "name": device["name"],
         "volume": device.get("volume", 50), "current_playlist_id": playlist["id"] if playlist else None,
@@ -986,20 +1127,27 @@ async def seed():
     await db.branches.create_index("id", unique=True)
     await db.devices.create_index("id", unique=True)
     await db.devices.create_index("api_key", unique=True)
-    await db.login_attempts.create_index("identifier")
+    await db.devices.create_index("branch_id", unique=True, name="one_device_per_branch",
+                                  partialFilterExpression={"branch_id": {"$type": "string", "$gt": ""}})
+    await db.login_attempts.create_index("identifier", unique=True, name="login_identifier_unique")
     await db.login_attempts.create_index("locked_until", expireAfterSeconds=0)
 
     admin_email = os.environ["ADMIN_EMAIL"].strip().lower()
-    admin_pass = os.environ["ADMIN_PASSWORD"]
     existing = await db.users.find_one({"email": admin_email})
     if not existing:
-        await db.users.insert_one({
-            "id": secrets.token_hex(8), "email": admin_email, "name": "Xras Yönetici",
-            "password_hash": hash_password(admin_pass), "role": "xras",
-            "customer_id": None, "active": True, "created_at": now_iso(),
-        })
-    elif not verify_password(admin_pass, existing["password_hash"]):
-        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": hash_password(admin_pass)}})
+        admin_pass = os.environ["ADMIN_PASSWORD"]
+        if not admin_email or not admin_pass.strip():
+            raise RuntimeError("Initial admin credentials must not be empty")
+        try:
+            await db.users.insert_one({
+                "id": secrets.token_hex(8), "email": admin_email, "name": "Xras Yönetici",
+                "password_hash": hash_password(admin_pass), "role": "xras",
+                "customer_id": None, "active": True, "created_at": now_iso(),
+            })
+        except DuplicateKeyError:
+            # Another worker may have initialized the admin; preserve its password.
+            if not await db.users.find_one({"email": admin_email}, {"_id": 0, "id": 1}):
+                raise
 
     return
 

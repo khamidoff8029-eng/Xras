@@ -10,7 +10,11 @@ import uuid
 import requests
 import pytest
 
-BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://xras-dashboard.preview.emergentagent.com").rstrip("/")
+BASE_URL = os.environ.get("XRAS_TEST_BACKEND_URL", "").rstrip("/")
+pytestmark = pytest.mark.skipif(
+    not BASE_URL,
+    reason="Live integration tests require an explicit isolated XRAS_TEST_BACKEND_URL",
+)
 API = f"{BASE_URL}/api"
 
 ADMIN = {"email": "khamidoff8029@gmail.com", "password": "Xras2026!"}
