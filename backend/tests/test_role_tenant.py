@@ -24,6 +24,9 @@ with patch.dict(os.environ, {
 
 class RoleTenantTests(unittest.TestCase):
     def setUp(self):
+        patcher = patch.object(server, "customer_transactions_supported", new=AsyncMock(return_value=False))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.db = MagicMock()
         self.db.users.find_one = AsyncMock()
         self.db.customers.find_one = AsyncMock(return_value={"id": "customer"})

@@ -88,6 +88,7 @@ class PlayerAudioHardeningTests(unittest.TestCase):
 class UploadValidationTests(unittest.TestCase):
     def setUp(self):
         self.db = Database()
+        self.db.raw.customers.insert_one({"id": "own"})
         self.storage = MagicMock(side_effect=lambda path, data, mime: {"path": path, "size": len(data)})
         for patcher in (patch.object(server, "db", self.db), patch.object(server, "put_object", self.storage)):
             patcher.start()

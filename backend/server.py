@@ -15,7 +15,10 @@ import re
 import struct
 from io import BytesIO
 from urllib.parse import unquote
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
+from pymongo.read_preferences import ReadPreference
 from mutagen.mp3 import MP3
 from mutagen.wave import WAVE
 from mutagen.mp4 import MP4
@@ -155,7 +158,7 @@ async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str,
         "content_type": AUDIO_MIME[ext], "size": result["size"], "is_deleted": False, "created_at": now_iso(),
     }
     try:
-        await db.files.insert_one(fdoc)
+        await insert_customer_document("files", fdoc)
     except Exception:
         if owner_type == "announcement":
             try:
@@ -293,6 +296,46 @@ async def verify_customer_refs(collection: str, customer_id: str, ids: List[str]
 async def require_customer(customer_id: str):
     if not await db.customers.find_one({"id": customer_id}, {"_id": 0, "id": 1}):
         raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
+
+async def customer_transactions_supported() -> bool:
+    hello = await db.client.admin.command("hello")
+    return hello.get("logicalSessionTimeoutMinutes") is not None and bool(
+        hello.get("setName") or hello.get("msg") == "isdbgrid"
+    )
+
+async def lock_customer_for_write(customer_id: str, session):
+    # All child inserts and customer deletion write the same parent inside their
+    # transaction. A snapshot read alone would allow create/delete write skew.
+    result = await db.customers.update_one(
+        {"id": customer_id}, {"$inc": {"_integrity_revision": 1}}, session=session
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
+
+async def insert_customer_document(collection: str, doc: dict):
+    if not await customer_transactions_supported():
+        # Standalone deployments retain creates, but customer deletion is disabled.
+        await require_customer(doc["customer_id"])
+        return await getattr(db, collection).insert_one(dict(doc))
+
+    async def insert(session):
+        await lock_customer_for_write(doc["customer_id"], session)
+        # PyMongo may add _id to its input; each transaction retry gets a fresh copy.
+        return await getattr(db, collection).insert_one(dict(doc), session=session)
+
+    return await run_customer_transaction(insert)
+
+async def run_customer_transaction(callback):
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(
+                callback, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                read_preference=ReadPreference.PRIMARY,
+            )
+    except OperationFailure as exc:
+        if exc.code in (20, 303, 40573):
+            raise HTTPException(status_code=503, detail="Güvenli işlem için MongoDB transaction desteği gerekli") from exc
+        raise
 
 async def remove_target_reference(customer_id: str, field: str, target_id: str):
     # Removing the final explicit target must not turn targeted content into a broadcast.
@@ -522,7 +565,7 @@ async def dashboard_summary(customer_id: Optional[str] = None, user: dict = Depe
 
 @api_router.get("/customers")
 async def list_customers(user: dict = Depends(require_xras)):
-    customers = await db.customers.find({}, {"_id": 0}).to_list(1000)
+    customers = await db.customers.find({}, {"_id": 0, "_integrity_revision": 0}).to_list(1000)
     for c in customers:
         c["branch_count"] = await db.branches.count_documents({"customer_id": c["id"]})
         c["device_count"] = await db.devices.count_documents({"customer_id": c["id"]})
@@ -544,7 +587,7 @@ async def create_customer(body: CustomerIn, user: dict = Depends(require_xras)):
     "active": True,
     "created_at": now_iso(),
     }
-    await db.branches.insert_one(branch_doc)
+    await insert_customer_document("branches", branch_doc)
     doc.pop("_id", None)
     return doc
 
@@ -553,31 +596,31 @@ async def update_customer(cid: str, body: CustomerUpdateIn, user: dict = Depends
     res = await db.customers.update_one({"id": cid}, {"$set": body.model_dump(exclude_unset=True)})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
-    return await db.customers.find_one({"id": cid}, {"_id": 0})
+    return await db.customers.find_one({"id": cid}, {"_id": 0, "_integrity_revision": 0})
 
 @api_router.delete("/customers/{cid}")
 async def delete_customer(cid: str, user: dict = Depends(require_xras)):
-    customer = await db.customers.find_one({"id": cid}, {"_id": 0})
-    if not customer:
-        raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
+    await require_customer(cid)
+    if not await customer_transactions_supported():
+        raise HTTPException(status_code=503, detail="Güvenli müşteri silme için MongoDB transaction desteği gerekli")
 
-    device = await db.devices.find_one({"customer_id": cid}, {"_id": 0})
-    if device:
-        raise HTTPException(
-            status_code=409,
-            detail="Müşteriye atanmış cihaz var. Önce cihazı kaldırın."
-        )
+    async def remove(session):
+        await lock_customer_for_write(cid, session)
+        if await db.devices.find_one({"customer_id": cid}, {"_id": 0, "id": 1}, session=session):
+            raise HTTPException(status_code=409, detail="Müşteriye atanmış cihaz var. Önce cihazı kaldırın.")
+        await db.files.update_many({"customer_id": cid}, {"$set": {"is_deleted": True}}, session=session)
+        await db.branches.delete_many({"customer_id": cid}, session=session)
+        for collection in ("playlists", "tracks", "announcements", "schedules"):
+            await db[collection].delete_many({"customer_id": cid}, session=session)
+        managers = await db.users.find(
+            {"customer_id": cid, "role": "manager"}, {"_id": 0, "email": 1}, session=session
+        ).to_list(None)
+        await db.login_attempts.delete_many({"identifier": {"$in": [u["email"] for u in managers]}}, session=session)
+        await db.users.delete_many({"customer_id": cid, "role": "manager"}, session=session)
+        await db.customers.delete_one({"id": cid}, session=session)
+        return {"ok": True}
 
-    await db.files.update_many({"customer_id": cid}, {"$set": {"is_deleted": True}})
-    await db.branches.delete_many({"customer_id": cid})
-    for collection in ("playlists", "tracks", "announcements", "schedules"):
-        await db[collection].delete_many({"customer_id": cid})
-    managers = await db.users.find({"customer_id": cid, "role": "manager"}, {"_id": 0, "email": 1}).to_list(None)
-    await db.login_attempts.delete_many({"identifier": {"$in": [u["email"] for u in managers]}})
-    await db.users.delete_many({"customer_id": cid, "role": "manager"})
-    await db.customers.delete_one({"id": cid})
-
-    return {"ok": True}
+    return await run_customer_transaction(remove)
 
 # ---------- users / managers (xras only) ----------
 
@@ -598,7 +641,7 @@ async def create_manager(body: ManagerIn, user: dict = Depends(require_xras)):
         "password_hash": hash_password(body.password), "role": "manager",
         "customer_id": body.customer_id, "active": True, "created_at": now_iso(),
     }
-    await db.users.insert_one(doc)
+    await insert_customer_document("users", doc)
     doc.pop("_id", None); doc.pop("password_hash", None)
     return doc
 
@@ -658,7 +701,7 @@ async def create_branch(body: BranchIn, user: dict = Depends(get_current_user)):
         "created_at": now_iso(),
     }
 
-    await db.branches.insert_one(doc)
+    await insert_customer_document("branches", doc)
     doc.pop("_id", None)
     return doc
 
@@ -717,7 +760,7 @@ async def create_device(body: DeviceIn, user: dict = Depends(get_current_user)):
         "api_key": api_key, "created_at": now_iso(),
     }
     try:
-        await db.devices.insert_one(doc)
+        await insert_customer_document("devices", doc)
     except DuplicateKeyError:
         raise HTTPException(status_code=409, detail="Bu şubeye zaten cihaz atanmış")
     out = {k: v for k, v in doc.items() if k not in ("_id",)}
@@ -774,7 +817,7 @@ async def create_track(body: TrackIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
     await require_customer(cid)
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
-    await db.tracks.insert_one(doc)
+    await insert_customer_document("tracks", doc)
     doc.pop("_id", None)
     return doc
 
@@ -796,7 +839,7 @@ async def upload_track(
         "artist": artist, "duration": duration, **meta, "created_at": now_iso(),
     }
     try:
-        await db.tracks.insert_one(doc)
+        await insert_customer_document("tracks", doc)
     except Exception:
         try:
             if not await db.tracks.find_one({"id": tid}, {"_id": 0, "id": 1}):
@@ -841,7 +884,7 @@ async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_use
     cid = resolve_customer_id(user, body.customer_id)
     await verify_customer_refs("tracks", cid, body.track_ids, "parça")
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
-    await db.playlists.insert_one(doc)
+    await insert_customer_document("playlists", doc)
     doc.pop("_id", None)
     return doc
 
@@ -874,7 +917,7 @@ async def create_announcement(body: AnnouncementIn, user: dict = Depends(get_cur
     cid = resolve_customer_id(user, body.customer_id)
     await verify_target_refs(user, cid, body.target_branch_ids, body.target_device_ids)
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
-    await db.announcements.insert_one(doc)
+    await insert_customer_document("announcements", doc)
     doc.pop("_id", None)
     return doc
 
@@ -943,7 +986,7 @@ async def create_schedule(body: ScheduleIn, user: dict = Depends(get_current_use
     await verify_schedule_ref(cid, body.type, body.ref_id)
     await verify_target_refs(user, cid, body.target_branch_ids, body.target_device_ids)
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
-    await db.schedules.insert_one(doc)
+    await insert_customer_document("schedules", doc)
     doc.pop("_id", None)
     return doc
 

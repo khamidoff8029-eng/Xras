@@ -95,3 +95,5 @@ android-sdk/
 backend/server_önceki.py
 backend/server_onceki.pyfrontend/node_modules/.cache/default-development/1.pack
 frontend/node_modules/.cache/default-development/1.pack
+backend/.pytest_cache/mongo-customer-audit-8/journal/WiredTigerLog.0000000001
+backend/.pytest_cache/mongo-customer-audit-8/journal/WiredTigerPreplog.0000000001

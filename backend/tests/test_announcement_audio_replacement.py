@@ -27,6 +27,7 @@ class AnnouncementReplacementTests(unittest.TestCase):
         self.files = [{"id": "old-file", "owner_type": "announcement", "owner_id": "announcement",
                        "storage_path": "old.mp3", "is_deleted": False}]
         self.db = MagicMock()
+        self.db.customers.find_one = AsyncMock(return_value={"id": "own"})
         self.db.announcements.find_one = AsyncMock(side_effect=lambda *a: copy.deepcopy(self.doc))
         self.db.__getitem__.return_value = self.db.announcements
         self.db.files.find.return_value.to_list = AsyncMock(side_effect=lambda *a: copy.deepcopy(self.files))
@@ -48,6 +49,7 @@ class AnnouncementReplacementTests(unittest.TestCase):
         self.db.announcements.update_one = AsyncMock(side_effect=update)
         self.put = MagicMock(side_effect=lambda path, data, mime: {"path": path, "size": len(data)})
         for patcher in (patch.object(server, "db", self.db), patch.object(server, "put_object", self.put),
+                        patch.object(server, "customer_transactions_supported", new=AsyncMock(return_value=False)),
                         patch.object(server, "get_object", side_effect=lambda path: (path.encode(), "audio/mpeg"))):
             patcher.start()
             self.addCleanup(patcher.stop)

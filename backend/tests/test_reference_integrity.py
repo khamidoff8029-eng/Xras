@@ -8,7 +8,7 @@ from tests.audit_support import Database, server
 
 class ReferenceIntegrityTests(unittest.TestCase):
     def setUp(self):
-        self.db = Database()
+        self.db = Database(transactions=True)
         patcher = patch.object(server, "db", self.db)
         patcher.start()
         self.addCleanup(patcher.stop)
