@@ -8,6 +8,7 @@ import { Textarea } from "./ui/textarea";
 import { Switch } from "./ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Checkbox } from "./ui/checkbox";
+import { toast } from "sonner";
 
 export function FormDialog({ open, onOpenChange, title, fields, initial = {}, onSubmit, submitLabel = "Kaydet", testid }) {
   const [form, setForm] = useState({});
@@ -21,6 +22,8 @@ export function FormDialog({ open, onOpenChange, title, fields, initial = {}, on
     try {
       await onSubmit(form);
       onOpenChange(false);
+    } catch (e) {
+      toast.error(e?.response ? errMsg(e) : (e?.message || "İşlem başarısız"));
     } finally {
       setBusy(false);
     }

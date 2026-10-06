@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
@@ -10,6 +11,8 @@ import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
 import { AudioPreviewButton } from "../components/AudioPreview";
 
 export default function Music() {
+  const { isAdmin } = useAuth();
+  const [customers, setCustomers] = useState([]);
   const [playlists, setPlaylists] = useState([]);
   const [tracks, setTracks] = useState([]);
   const [q, setQ] = useState("");
@@ -21,6 +24,12 @@ export default function Music() {
     load();
     api.get("/tracks").then((r) => setTracks(r.data));
   }, []);
+
+  useEffect(() => {
+    if (isAdmin) {
+      api.get("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
+    }
+  }, [isAdmin]);
 
   const filtered = playlists.filter((p) => !q || p.name.toLowerCase().includes(q.toLowerCase()));
 
@@ -48,21 +57,27 @@ export default function Music() {
 
   const submitTrack = async (form) => {
     try {
+      if (isAdmin && !customers.some((c) => c.id === form.customer_id)) {
+        throw new Error("Lütfen bir müşteri seçin.");
+      }
       if (form.audio_file) {
         const fd = new FormData();
         fd.append("file", form.audio_file);
         fd.append("title", form.title || "");
         fd.append("artist", form.artist || "");
         fd.append("duration", form.duration || "0:00");
+        if (isAdmin) fd.append("customer_id", form.customer_id);
         await api.post("/tracks/upload", fd);
       } else {
-        await api.post("/tracks", { title: form.title, artist: form.artist || "", duration: form.duration || "0:00" });
+        await api.post("/tracks", {
+          title: form.title, artist: form.artist || "", duration: form.duration || "0:00",
+          ...(isAdmin ? { customer_id: form.customer_id } : {}),
+        });
       }
       toast.success("Parça eklendi");
       const r = await api.get("/tracks");
       setTracks(r.data);
     } catch (e) {
-      toast.error(errMsg(e));
       throw e;
     }
   };
@@ -260,6 +275,10 @@ export default function Music() {
         onOpenChange={setTrackDlg}
         title="Yeni Parça"
         fields={[
+          ...(isAdmin ? [{
+            key: "customer_id", label: "Müşteri", type: "select",
+            options: customers.map((c) => ({ value: c.id, label: c.name })),
+          }] : []),
           { key: "title", label: "Parça Adı" },
           { key: "artist", label: "Sanatçı" },
           { key: "duration", label: "Süre", placeholder: "3:45" },
