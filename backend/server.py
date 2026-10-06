@@ -93,7 +93,15 @@ async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str,
         "owner_type": owner_type, "owner_id": owner_id, "original_filename": name,
         "content_type": AUDIO_MIME[ext], "size": result["size"], "is_deleted": False, "created_at": now_iso(),
     }
-    await db.files.insert_one(fdoc)
+    try:
+        await db.files.insert_one(fdoc)
+    except Exception:
+        if owner_type == "announcement":
+            try:
+                await db.files.update_one({"id": fdoc["id"]}, {"$set": {"is_deleted": True}})
+            except Exception:
+                logging.getLogger(__name__).exception("Failed to clean up announcement upload file record")
+        raise
     return {
         "storage_path": result["path"], "original_filename": name,
         "content_type": AUDIO_MIME[ext], "size": result["size"], "has_file": True,
@@ -742,9 +750,36 @@ async def create_announcement(body: AnnouncementIn, user: dict = Depends(get_cur
 @api_router.post("/announcements/{aid}/audio")
 async def upload_announcement_audio(aid: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
-    await db.files.update_many({"owner_type": "announcement", "owner_id": aid}, {"$set": {"is_deleted": True}})
+    old_files = await db.files.find(
+        {"owner_type": "announcement", "owner_id": aid, "is_deleted": False}, {"_id": 0, "id": 1}
+    ).to_list(None)
     meta = await save_audio_upload(file, doc["customer_id"], "announcement", aid)
-    await db.announcements.update_one({"id": aid}, {"$set": meta})
+    try:
+        result = await db.announcements.update_one(
+            {"id": aid, "storage_path": doc.get("storage_path")}, {"$set": meta}
+        )
+        if result.matched_count == 0:
+            raise HTTPException(status_code=409, detail="Anons sesi değişti; tekrar deneyin")
+    except Exception:
+        # A write timeout can occur after MongoDB has committed. Never retire a
+        # new file unless a fresh read confirms the announcement does not use it.
+        try:
+            current = await db.announcements.find_one({"id": aid}, {"_id": 0, "storage_path": 1})
+            if not current or current.get("storage_path") != meta["storage_path"]:
+                await db.files.update_many(
+                    {"owner_type": "announcement", "owner_id": aid, "storage_path": meta["storage_path"]},
+                    {"$set": {"is_deleted": True}},
+                )
+        except Exception:
+            logging.getLogger(__name__).exception("Failed to clean up announcement replacement")
+        raise
+    if old_files:
+        try:
+            await db.files.update_many(
+                {"id": {"$in": [f["id"] for f in old_files]}}, {"$set": {"is_deleted": True}}
+            )
+        except Exception:
+            logging.getLogger(__name__).exception("Failed to retire old announcement file records")
     return await db.announcements.find_one({"id": aid}, {"_id": 0})
 
 @api_router.patch("/announcements/{aid}")
