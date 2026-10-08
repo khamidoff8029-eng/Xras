@@ -7,24 +7,33 @@ schedules, and Windows Player API (X-Device-Key).
 import os
 import time
 import uuid
+import secrets
 import requests
 import pytest
 
 BASE_URL = os.environ.get("XRAS_TEST_BACKEND_URL", "").rstrip("/")
-pytestmark = pytest.mark.skipif(
-    not BASE_URL,
-    reason="Live integration tests require an explicit isolated XRAS_TEST_BACKEND_URL",
-)
 API = f"{BASE_URL}/api"
+TEST_MANAGER_PASSWORD = secrets.token_urlsafe(18)
 
-ADMIN = {"email": "khamidoff8029@gmail.com", "password": "Xras2026!"}
-MGR_KAHVE = {"email": "ahmet@kahvedunyasi.com", "password": "Kahve2026!"}
-MGR_MAVI = {"email": "ceren@mavi.com", "password": "Mavi2026!"}
+# Provision these accounts only in an isolated test backend. No dotenv loading.
+# Expected tenants: c_kahve and c_mavi; never point this suite at production.
+def _test_credentials(prefix):
+    return {'email': os.environ.get(prefix + '_EMAIL', ''),
+            'password': os.environ.get(prefix + '_PASSWORD', '')}
+
+
+ADMIN = _test_credentials('XRAS_TEST_ADMIN')
+MGR_KAHVE = _test_credentials('XRAS_TEST_MANAGER_KAHVE')
+MGR_MAVI = _test_credentials('XRAS_TEST_MANAGER_MAVI')
+pytestmark = pytest.mark.skipif(
+    not BASE_URL or not all(c['email'] and c['password'] for c in (ADMIN, MGR_KAHVE, MGR_MAVI)),
+    reason='Requires an explicitly provisioned isolated test URL and test accounts',
+)
 
 
 def _login(creds):
     r = requests.post(f"{API}/auth/login", json=creds, timeout=15)
-    assert r.status_code == 200, f"login failed for {creds['email']}: {r.status_code} {r.text}"
+    assert r.status_code == 200, f"test login failed: HTTP {r.status_code}"
     return r.json()["access_token"]
 
 
@@ -179,17 +188,17 @@ class TestCustomers:
         email = f"TEST_mgr_{uuid.uuid4().hex[:8]}@x.com"
         r = requests.post(f"{API}/users/managers", headers=_h(admin_token),
                           json={"name": "TEST Mgr", "email": email,
-                                "password": "Pass123!", "customer_id": "c_kahve"}, timeout=10)
+                                "password": TEST_MANAGER_PASSWORD, "customer_id": "c_kahve"}, timeout=10)
         assert r.status_code == 201
         # duplicate email -> 409
         r2 = requests.post(f"{API}/users/managers", headers=_h(admin_token),
                            json={"name": "TEST Mgr", "email": email,
-                                 "password": "Pass123!", "customer_id": "c_kahve"}, timeout=10)
+                                 "password": TEST_MANAGER_PASSWORD, "customer_id": "c_kahve"}, timeout=10)
         assert r2.status_code == 409
         # invalid customer -> 404
         r3 = requests.post(f"{API}/users/managers", headers=_h(admin_token),
                            json={"name": "TEST Mgr", "email": f"TEST_{uuid.uuid4().hex[:6]}@x.com",
-                                 "password": "Pass123!", "customer_id": "nope"}, timeout=10)
+                                 "password": TEST_MANAGER_PASSWORD, "customer_id": "nope"}, timeout=10)
         assert r3.status_code == 404
 
 

@@ -97,3 +97,40 @@ backend/server_onceki.pyfrontend/node_modules/.cache/default-development/1.pack
 frontend/node_modules/.cache/default-development/1.pack
 backend/.pytest_cache/mongo-customer-audit-8/journal/WiredTigerLog.0000000001
 backend/.pytest_cache/mongo-customer-audit-8/journal/WiredTigerPreplog.0000000001
+
+# Local credentials, runtime state, test output and packaged binaries
+*.env
+*.key
+*.pfx
+*.p12
+*.jks
+*.exe
+*.msi
+*.dll
+*.7z
+*.rar
+*.bak
+*.sqlite
+*.sqlite3
+*.db
+*.log
+**/.pytest_cache/
+**/coverage/
+**/build/
+**/test-results/
+**/playwright-report/
+settings.json
+state.bin
+deliveries-*.bin
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.aac
+
+# Keep local backups and scratch notes on disk, outside commits
+backend/server_before_role_fix.py
+backend/server_onceki.py
+/test-muzik.wav
+/Player connection and heartbeat*
+/XRAS-ASTRA-KONTROL.txt

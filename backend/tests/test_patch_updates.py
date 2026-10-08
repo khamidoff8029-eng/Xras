@@ -6,7 +6,8 @@ import json
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from tests.audit_support import Database
 
 with patch.dict(os.environ, {"MONGO_URL": "mongodb://localhost:27017", "DB_NAME": "patch_test"}):
     spec = importlib.util.spec_from_file_location("patch_server", Path(__file__).resolve().parents[1] / "server.py")
@@ -42,15 +43,21 @@ class PatchUpdateTests(unittest.TestCase):
                     "date": "2026-10-06", "days": ["Sal"], "branch_id": "branch",
                     "current_playlist_id": "playlist", "volume": 80, "activated": True}
         self.db = MagicMock()
+        # PATCH shape tests use a local session simulation; atomicity/races have
+        # independent rollback and opt-in real replica-set suites.
+        self.db.client = Database(transactions=True).client
+        lock = patch.object(server, "lock_customer_for_write", new=AsyncMock())
+        lock.start()
+        self.addCleanup(lock.stop)
         self.collection = MagicMock()
         self.collection.find_one = AsyncMock(side_effect=lambda *a, **k: copy.deepcopy(self.doc))
-        async def update(query, change):
+        async def update(query, change, **kwargs):
             self.doc.update(change["$set"])
             return MagicMock(matched_count=1)
         self.collection.update_one = AsyncMock(side_effect=update)
         self.collection.count_documents = AsyncMock(return_value=1)
         self.db.__getitem__.return_value = self.collection
-        for name in ("customers", "branches", "playlists", "announcements", "schedules", "users", "devices"):
+        for name in ("customers", "branches", "tracks", "playlists", "announcements", "schedules", "users", "devices"):
             setattr(self.db, name, self.collection)
         patcher = patch.object(server, "db", self.db)
         patcher.start()
@@ -65,7 +72,10 @@ class PatchUpdateTests(unittest.TestCase):
         self.assertEqual(asyncio.run(request(collection, payload)), 200)
         expected = payload if expected is None else expected
         self.assertEqual(self.doc, {**before, **expected})
-        self.collection.update_one.assert_awaited_with({"id": "doc"}, {"$set": expected})
+        if collection in ("customers", "users"):
+            self.collection.update_one.assert_awaited_with({"id": "doc"}, {"$set": expected})
+        else:
+            self.collection.update_one.assert_awaited_with({"id": "doc"}, {"$set": expected}, session=ANY)
 
     def test_only_sent_fields_all_patch_routes(self):
         for collection in ("customers", "branches", "playlists", "announcements", "schedules", "users", "devices"):
@@ -93,7 +103,7 @@ class PatchUpdateTests(unittest.TestCase):
     def test_schedule_reference_uses_existing_unsent_half(self):
         self.check_update("schedules", {"ref_id": "new-playlist"})
         self.collection.count_documents.assert_awaited_with(
-            {"id": {"$in": ["new-playlist"]}, "customer_id": "own"})
+            {"id": {"$in": ["new-playlist"]}, "customer_id": "own"}, session=ANY)
         self.check_update("schedules", {"type": "announcement"})
         before = copy.deepcopy(self.doc)
         self.assertEqual(asyncio.run(request("schedules", {"type": "invalid"})), 400)
@@ -130,7 +140,7 @@ class PatchUpdateTests(unittest.TestCase):
             self.assertEqual(asyncio.run(request(collection, {field: None})), 422)
 
     def test_device_omitted_assignments_preserved_explicit_null_clears(self):
-        self.check_update("devices", {"volume": 50})
+        self.check_update("devices", {"volume": 50}, {"volume": 50, "volume_revision": 1})
         self.check_update("devices", {"branch_id": None, "current_playlist_id": None})
 
 

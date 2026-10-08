@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "./ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
@@ -10,14 +10,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Checkbox } from "./ui/checkbox";
 import { toast } from "sonner";
 
-export function FormDialog({ open, onOpenChange, title, fields, initial = {}, onSubmit, submitLabel = "Kaydet", testid }) {
+const EMPTY_FORM = {};
+export function FormDialog({ open, onOpenChange, title, description, fields, initial = EMPTY_FORM, onSubmit, submitLabel = "Kaydet", testid }) {
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
   useEffect(() => {
-    if (open) setForm(initial || {});
+    if (open) setForm(initialRef.current || {});
   }, [open]);
-  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const set = (k, v, clearFields = [], clearValues = {}) => setForm((f) => ({
+    ...f, ...Object.fromEntries(clearFields.map((key) => [key, []])), ...clearValues, [k]: v,
+  }));
   const submit = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await onSubmit(form);
@@ -25,17 +33,19 @@ export function FormDialog({ open, onOpenChange, title, fields, initial = {}, on
     } catch (e) {
       toast.error(e?.response ? errMsg(e) : (e?.message || "İşlem başarısız"));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(value) => { if (!busyRef.current) onOpenChange(value); }}>
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto" data-testid={testid}>
         <DialogHeader>
           <DialogTitle className="font-display">{title}</DialogTitle>
         </DialogHeader>
+        {description && <p className="text-sm text-amber-700" data-testid={`${testid}-description`}>{description}</p>}
         <div className="space-y-4 py-2">
-          {fields.map((f) => (
+          {(typeof fields === "function" ? fields(form) : fields).map((f) => (
             <div key={f.key} className="space-y-2">
               <Label>{f.label}</Label>
               {f.type === "textarea" ? (
@@ -45,13 +55,13 @@ export function FormDialog({ open, onOpenChange, title, fields, initial = {}, on
                   <Switch checked={!!form[f.key]} onCheckedChange={(v) => set(f.key, v)} data-testid={`${testid}-field-${f.key}`} />
                 </div>
               ) : f.type === "select" ? (
-                <Select value={form[f.key] != null ? String(form[f.key]) : ""} onValueChange={(v) => set(f.key, v)}>
+                <Select disabled={f.disabled} value={form[f.key] != null ? String(form[f.key]) : (f.nullable ? "__unassigned__" : "")} onValueChange={(v) => set(f.key, f.nullable && v === "__unassigned__" ? null : v, f.clearFields, f.clearValues)}>
                   <SelectTrigger data-testid={`${testid}-field-${f.key}`}>
                     <SelectValue placeholder={f.placeholder || "Seçin"} />
                   </SelectTrigger>
                   <SelectContent>
                     {(f.options || []).map((o) => (
-                      <SelectItem key={o.value} value={String(o.value)}>{o.label}</SelectItem>
+                      <SelectItem key={o.value ?? "__unassigned__"} value={o.value == null && f.nullable ? "__unassigned__" : String(o.value)}>{o.label}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -82,8 +92,9 @@ export function FormDialog({ open, onOpenChange, title, fields, initial = {}, on
               ) : (
                 <Input
                   type={f.type || "text"}
+                  disabled={f.disabled}
                   value={form[f.key] ?? ""}
-                  onChange={(e) => set(f.key, f.type === "number" ? Number(e.target.value) : e.target.value)}
+                  onChange={(e) => set(f.key, f.type === "number" ? Number(e.target.value) : e.target.value, f.clearFields, f.clearValues)}
                   placeholder={f.placeholder}
                   data-testid={`${testid}-field-${f.key}`}
                 />
@@ -92,7 +103,7 @@ export function FormDialog({ open, onOpenChange, title, fields, initial = {}, on
           ))}
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)} data-testid={`${testid}-cancel`}>İptal</Button>
+          <Button disabled={busy} variant="ghost" onClick={() => onOpenChange(false)} data-testid={`${testid}-cancel`}>İptal</Button>
           <Button disabled={busy} onClick={submit} className="bg-[#C5A059] hover:bg-[#B38F46] text-white" data-testid={`${testid}-submit`}>
             {submitLabel}
           </Button>

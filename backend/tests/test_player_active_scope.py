@@ -1,3 +1,4 @@
+from tests.audit_support import FakeObjectStream, response_body
 """Exercise actual ASGI routes without live MongoDB/storage or startup hooks."""
 import asyncio
 import importlib.util
@@ -26,7 +27,7 @@ async def request(path, method="GET", headers=None):
         messages.append(message)
 
     await server.app({
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
         "method": method, "scheme": "http", "path": path, "raw_path": path.encode(),
         "query_string": b"", "root_path": "",
         "headers": headers if headers is not None else [(b"x-device-key", b"test-key")],
@@ -65,7 +66,7 @@ class PlayerActiveScopeTests(unittest.TestCase):
         self.db.files.find_one = AsyncMock(return_value={"id": "file"})
         self.db.__getitem__.return_value.find_one = AsyncMock(return_value={
             "id": "audio", "customer_id": "customer", "storage_path": "test/audio.mp3"})
-        self.storage = MagicMock(return_value=(b"audio-bytes", "audio/mpeg"))
+        self.storage = MagicMock(return_value=(FakeObjectStream(b"audio-bytes"), "audio/mpeg"))
         for patcher in (patch.object(server, "db", self.db), patch.object(server, "get_object", self.storage)):
             patcher.start()
             self.addCleanup(patcher.stop)

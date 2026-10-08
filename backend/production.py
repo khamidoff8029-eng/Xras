@@ -1,0 +1,118 @@
+"""Deployment validation and bounded upload parsing; contains no credentials."""
+import asyncio
+import re
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+from fastapi.routing import APIRoute
+from starlette.responses import JSONResponse
+from starlette.formparsers import MultiPartException
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+MAX_UPLOAD_BODY = 26 * 1024 * 1024  # 25 MiB audio plus bounded multipart overhead.
+UPLOAD_SECONDS = 60
+
+
+def http_origin(value, production=False):
+    try:
+        url = urlsplit(value)
+        port = url.port
+        if (url.scheme not in ("http", "https") or not url.hostname or "*" in url.hostname or url.username
+                or url.password or url.query or url.fragment or url.path not in ("", "/")):
+            return False
+        if production and url.scheme != "https":
+            return False
+        return port is None or 0 < port < 65536
+    except ValueError:
+        return False
+
+
+def validate_config(env):
+    mode = env.get("XRAS_ENV", "production" if env.get("RENDER") == "true" else "development")
+    if mode not in ("development", "test", "production"):
+        raise RuntimeError("XRAS_ENV must be development, test or production")
+    production = mode == "production"
+    mongo = env.get("MONGO_URL", "").strip()
+    database = env.get("DB_NAME", "").strip()
+    if not mongo or not mongo.startswith(("mongodb://", "mongodb+srv://")):
+        raise RuntimeError("MONGO_URL must be a valid MongoDB connection URI")
+    if not database or re.search(r'[/\\. "$*<>:|?]', database):
+        raise RuntimeError("DB_NAME is missing or invalid")
+    secret = env.get("JWT_SECRET", "")
+    if production and (len(secret.encode("utf-8")) < 32 or not secret.strip()
+                       or len(set(secret)) < 8 or secret.lower().startswith(("changeme", "your-secret", "replace-me"))):
+        raise RuntimeError("JWT_SECRET must be a non-placeholder secret of at least 32 bytes")
+    cors = [origin.strip().rstrip("/") for origin in env.get("CORS_ORIGINS", "").split(",") if origin.strip()]
+    if not cors and not production:
+        cors = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    if not cors or any(not http_origin(origin, production) for origin in cors):
+        raise RuntimeError("CORS_ORIGINS must contain explicit allowed origins; production requires HTTPS")
+    storage = (env.get("INTEGRATION_PROXY_URL") or "https://integrations.emergentagent.com").strip().rstrip("/")
+    if not http_origin(storage, production):
+        raise RuntimeError("INTEGRATION_PROXY_URL must be a valid origin; production requires HTTPS")
+    if production and not env.get("EMERGENT_LLM_KEY", "").strip():
+        raise RuntimeError("Object storage initialization credential is missing")
+    return {"production": production, "cors": cors, "storage": storage}
+
+
+class UploadRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        upload = self.path == "/api/tracks/upload" or (self.path.startswith("/api/announcements/") and self.path.endswith("/audio"))
+        if not upload:
+            return handler
+
+        async def bounded_form(request):
+            if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "multipart/form-data":
+                raise HTTPException(415, "Upload requires multipart/form-data")
+            # Cache the parsed form for FastAPI, and close spooled files on every exit.
+            try:
+                async with request.form(max_files=1, max_fields=16, max_part_size=64 * 1024):
+                    return await handler(request)
+            except StarletteHTTPException:
+                if "xras_upload_error" in request.scope:
+                    code, detail = request.scope["xras_upload_error"]
+                    raise HTTPException(code, detail) from None
+                raise
+        return bounded_form
+
+
+class UploadLimitMiddleware:
+    def __init__(self, app, max_bytes=MAX_UPLOAD_BODY, seconds=UPLOAD_SECONDS):
+        self.app, self.max_bytes, self.seconds = app, max_bytes, seconds
+
+    async def __call__(self, scope, receive, send):
+        headers = dict(scope.get("headers", []))
+        if scope["type"] != "http" or not headers.get(b"content-type", b"").lower().startswith(b"multipart/form-data"):
+            return await self.app(scope, receive, send)
+        length = headers.get(b"content-length")
+        if length is not None:
+            try:
+                declared = int(length)
+                if declared < 0:
+                    raise ValueError
+            except ValueError:
+                return await JSONResponse({"detail": "Invalid Content-Length"}, 400)(scope, receive, send)
+            if declared > self.max_bytes:
+                return await JSONResponse({"detail": "Upload request exceeds 26 MiB"}, 413)(scope, receive, send)
+        deadline = asyncio.get_running_loop().time() + self.seconds
+        total = 0
+
+        async def bounded_receive():
+            nonlocal total
+            def reject(code, detail):
+                scope["xras_upload_error"] = (code, detail)
+                # Starlette closes all partially spooled files on this exception.
+                raise MultiPartException(detail)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                reject(408, "Upload body timeout")
+            try:
+                message = await asyncio.wait_for(receive(), remaining)
+            except asyncio.TimeoutError:
+                reject(408, "Upload body timeout")
+            total += len(message.get("body", b""))
+            if total > self.max_bytes:
+                reject(413, "Upload request exceeds 26 MiB")
+            return message
+        await self.app(scope, bounded_receive, send)

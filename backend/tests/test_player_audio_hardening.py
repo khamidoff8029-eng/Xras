@@ -1,3 +1,4 @@
+from tests.audit_support import FakeObjectStream, response_body
 import asyncio
 from io import BytesIO
 from pathlib import Path
@@ -27,7 +28,7 @@ class PlayerAudioHardeningTests(unittest.TestCase):
                                               "target_branch_ids": ["different-branch"], "target_device_ids": []})
         self.db.raw.files.insert_one({"id": "file", "owner_type": "announcement", "owner_id": "announcement", "customer_id": "own",
                                       "storage_path": "xras/audio/own/a.wav", "is_deleted": False})
-        self.storage = MagicMock(return_value=(b"audio", "audio/wav"))
+        self.storage = MagicMock(return_value=(FakeObjectStream(b"audio"), "audio/wav"))
         patcher = patch.object(server, "get_object", self.storage)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -64,12 +65,12 @@ class PlayerAudioHardeningTests(unittest.TestCase):
                         {"target_branch_ids": ["different-branch"], "target_device_ids": ["device"]},
                         {"target_branch_ids": [], "target_device_ids": []}):
             self.db.raw.announcements.update_one({"id": "announcement"}, {"$set": targets})
-            self.assertEqual(asyncio.run(server.stream_announcement("announcement", principal)).body, b"audio")
+            self.assertEqual(response_body(asyncio.run(server.stream_announcement("announcement", principal))), b"audio")
 
     def test_manager_xras_target_access_unaffected(self):
         for role, cid in (("manager", "own"), ("xras", None)):
-            self.assertEqual(asyncio.run(server.stream_announcement(
-                "announcement", {"kind": "user", "role": role, "customer_id": cid})).body, b"audio")
+            self.assertEqual(response_body(asyncio.run(server.stream_announcement(
+                "announcement", {"kind": "user", "role": role, "customer_id": cid}))), b"audio")
 
     def test_retired_final_target_cannot_broadcast_direct_audio(self):
         self.db.raw.announcements.update_one({"id": "announcement"}, {"$set": {
@@ -82,7 +83,7 @@ class PlayerAudioHardeningTests(unittest.TestCase):
         self.db.raw.tracks.insert_one({"id": "track", "customer_id": "own", "storage_path": "xras/audio/own/t.wav"})
         self.db.raw.files.insert_one({"id": "track-file", "owner_type": "track", "owner_id": "track", "customer_id": "own",
                                       "storage_path": "xras/audio/own/t.wav", "is_deleted": False})
-        self.assertEqual(asyncio.run(server.stream_track("track", {"kind": "device", "customer_id": "own"})).body, b"audio")
+        self.assertEqual(response_body(asyncio.run(server.stream_track("track", {"kind": "device", "customer_id": "own"}))), b"audio")
 
 
 class UploadValidationTests(unittest.TestCase):

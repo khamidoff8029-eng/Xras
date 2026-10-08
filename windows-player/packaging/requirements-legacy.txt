@@ -1,0 +1,9 @@
+# Candidate build tooling for CPython 3.8.10, on a Windows 7 SP1 build VM.
+# EOL/unsupported legacy tooling: not a production security certification.
+pyinstaller==5.13.2
+pyinstaller-hooks-contrib==2023.8
+altgraph==0.17.4
+packaging==23.2
+pefile==2023.2.7
+pywin32-ctypes==0.2.2
+setuptools==68.2.2

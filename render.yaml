@@ -4,8 +4,25 @@ services:
     name: xras-1
     runtime: static
     rootDir: frontend
-    buildCommand: npm ci && npm run build
+    buildCommand: npx --yes npm@11.19.0 ci && npx --yes npm@11.19.0 run build
     staticPublishPath: build
+    envVars:
+      - key: NODE_VERSION
+        value: 24.20.0
+      - key: SKIP_INSTALL_DEPS
+        value: true
+      - key: REACT_APP_BACKEND_URL
+        sync: false
+    headers:
+      - path: /*
+        name: Content-Security-Policy
+        value: "frame-ancestors 'none'"
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
     routes:
       # Explicit SPA pages preserve genuine /api and missing asset 404 responses.
       - { type: rewrite, source: /giris, destination: /index.html }

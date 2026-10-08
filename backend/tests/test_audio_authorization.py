@@ -1,3 +1,4 @@
+from tests.audit_support import FakeObjectStream, response_body
 """Audio authorization regressions through real ASGI routes with filtered mocks."""
 import asyncio
 import importlib.util
@@ -19,7 +20,7 @@ async def request(path, headers):
     async def send(message):
         messages.append(message)
     await server.app({
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
         "method": "GET", "scheme": "http", "path": path, "query_string": b"",
         "root_path": "", "headers": headers, "client": ("127.0.0.1", 1), "server": ("test", 80),
     }, receive, send)
@@ -44,7 +45,7 @@ class AudioAuthorizationTests(unittest.TestCase):
             return next((dict(d) for d in docs if all(d.get(k) == v for k, v in query.items())), None)
         self.db.__getitem__.return_value.find_one = AsyncMock(side_effect=lambda q, *a: find(self.docs, q))
         self.db.files.find_one = AsyncMock(side_effect=lambda q, *a: find(self.files, q))
-        self.storage = MagicMock(return_value=(b"audio", "audio/mpeg"))
+        self.storage = MagicMock(return_value=(FakeObjectStream(b"audio"), "audio/mpeg"))
         self.decode = MagicMock(return_value={"sub": "user", "type": "access"})
         for patcher in (patch.object(server, "db", self.db), patch.object(server, "get_object", self.storage),
                         patch.object(server, "get_jwt_secret", return_value="test"),

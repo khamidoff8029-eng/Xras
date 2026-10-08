@@ -1,27 +1,31 @@
-"""XRAS Windows Player stage 1. Standard library only; run with Python 3.10+."""
+"""XRAS Windows Player connection, heartbeat and sequential music playback."""
 import base64
 import ctypes
 from ctypes import wintypes
 import json
+import ipaddress
+from http.client import HTTPException as HTTPTransportError
 import os
 from pathlib import Path
 import queue
+import re
 import socket
+import hashlib
+import uuid
 import threading
+import sys
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
+from errors import PlayerError
+from playback import PlaybackStop
+from ui import PlayerView
+from compatibility import secure_tls_context, tls_error_message, validate_runtime
+from release import VERSION, TEST_BUILD
 
-VERSION = "0.1.0"
 HEARTBEAT_SECONDS = 30
-
-
-class PlayerError(Exception):
-    def __init__(self, message, status=None):
-        super().__init__(message)
-        self.status = status
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -34,16 +38,44 @@ class Client:
         parts = urlsplit(address.strip())
         if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment or parts.path.rstrip("/") not in ("", "/api"):
             raise PlayerError("Backend adresi http(s)://sunucu[:port] veya /api ile bitmeli.")
+        if parts.scheme == "http":
+            loopback = parts.hostname.lower() == "localhost"
+            try:
+                loopback = loopback or ipaddress.ip_address(parts.hostname).is_loopback
+            except ValueError:
+                pass
+            if not loopback:
+                raise PlayerError("Uzak backend bağlantısı HTTPS gerektirir. HTTP yalnız loopback geliştirme adreslerinde kullanılabilir.")
         self.base = address.strip().rstrip("/")
         if not self.base.endswith("/api"):
             self.base += "/api"
         self.key = key.strip()
         if not self.key or any(ord(c) < 33 or ord(c) > 126 for c in self.key):
             raise PlayerError("Geçerli bir cihaz anahtarı girin.")
-        self.opener = build_opener(NoRedirect())
+        handlers = [NoRedirect()]
+        if parts.scheme == "https":
+            handlers.append(HTTPSHandler(context=secure_tls_context()))
+        self.opener = build_opener(*handlers)
+        self._telemetry_lock = threading.Lock()
+        self._telemetry = {}
+        self.playback_stop = None
+        self.journal = None
+        self.live_deliveries = set()
 
-    def request(self, path, body=None):
+    def report_playback(self, state, track_id=None, volume=None, error=None):
+        # Only enums/IDs/numbers leave the process; never exception text or paths.
+        allowed_states = {"idle", "playing", "retrying", "stopped", "error"}
+        allowed_errors = {"download", "playback", "authorization", "unexpected", "no_tracks", "tts", "quota", "ack"}
+        if self.playback_stop and error in allowed_errors: self.playback_stop.last_error = error
+        with self._telemetry_lock:
+            self._telemetry = {"playback_state": state if state in allowed_states else "error",
+                "current_track_id": track_id if isinstance(track_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", track_id) else None,
+                "reported_volume": volume if type(volume) is int and 0 <= volume <= 100 else None,
+                "last_playback_error": error if error in allowed_errors else None}
+
+    def request(self, path, body=None, bearer=None):
         headers = {"X-Device-Key": self.key, "Accept": "application/json"}
+        if bearer: headers["Authorization"] = "Bearer " + bearer
         data = None
         if body is not None:
             headers["Content-Type"] = "application/json"
@@ -53,10 +85,13 @@ class Client:
                 result = json.loads(response.read())
         except HTTPError as exc:
             exc.close()
-            messages = {401: "Cihaz anahtarı geçersiz. Kurulumu kontrol edin.",
+            messages = {401: "Cihaz anahtarı geçersiz veya yetkisiz.",
                         403: "Cihaz, müşteri veya şube pasif. Panelden kontrol edin."}
             raise PlayerError(messages.get(exc.code, f"Backend HTTP {exc.code} hatası."), exc.code) from None
-        except (URLError, TimeoutError, OSError):
+        except (URLError, TimeoutError, OSError, HTTPTransportError) as exc:
+            message = tls_error_message(exc)
+            if message:
+                raise PlayerError(message) from None
             raise PlayerError("Backend bağlantısı kurulamadı. Adresi ve ağı kontrol edin.") from None
         except (ValueError, UnicodeError):
             raise PlayerError("Backend geçerli JSON döndürmedi.") from None
@@ -68,17 +103,141 @@ class Client:
         result = self.request("/player/config")
         if not isinstance(result.get("device_id"), str) or not result["device_id"] or not isinstance(result.get("name"), str) or type(result.get("volume")) is not int or not 0 <= result["volume"] <= 100:
             raise PlayerError("Cihaz config yanıtı geçersiz.")
+        if self.playback_stop: self.playback_stop.sync_volume(result["volume"], result.get("volume_revision"))
         return result
+
+    def initialize_journal(self, config, directory=None):
+        from delivery_journal import DeliveryJournal
+        directory = Path(directory) if directory else Settings().path.parent
+        scope = hashlib.sha256((self.base + ":" + config["device_id"]).encode()).hexdigest()[:24]
+        if self.journal is None: self.journal = DeliveryJournal(directory / ("deliveries-" + scope + ".bin"))
+
+    def recover_deliveries(self):
+        if self.journal is None: return
+        for key, record in self.journal.snapshot().items():
+            if key in self.live_deliveries: continue
+            phase = "completed" if record["phase"] == "completed" else ("failed" if record["phase"] == "prepared" else "uncertain")
+            try:
+                if record["kind"] == "emergency": self.emergency_state(record["request_id"], phase)
+                else: self.delivery_state(record, record["attempt_id"], phase)
+                self.journal.write(key)
+            except PlayerError as exc:
+                if exc.status == 404: self.journal.write(key)
+                elif exc.status in (401, 403): raise
+                elif self.playback_stop: self.playback_stop.last_error = "ack"
+
+    def login_staff(self, email, password):
+        result = self.request("/auth/login", {"email": email, "password": password})
+        if not isinstance(result.get("access_token"), str): raise PlayerError("Personel doğrulaması başarısız.")
+        return result["access_token"]
+
+    def emergency_status(self): return self.request("/player/emergency")
+    def reserve_emergency(self, request_id, text, locale, bearer):
+        return self.request("/player/emergency/reserve", {"request_id": request_id,
+            "text_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(), "locale": locale}, bearer=bearer)
+    def emergency_state(self, request_id, phase):
+        return self.request("/player/emergency/" + request_id + "/state", {"phase": phase})
+    def prepare_delivery(self, event, attempt_id):
+        return self.request("/player/announcements/" + event["id"] + "/prepare", {"event_id": event["event_id"], "attempt_id": attempt_id})
+    def delivery_state(self, event, attempt_id, phase):
+        return self.request("/player/announcements/" + event["id"] + "/state", {"event_id": event["event_id"], "attempt_id": attempt_id, "phase": phase})
 
     def heartbeat(self):
         try:
             ip = socket.gethostbyname(socket.gethostname())
         except OSError:
             ip = ""
-        result = self.request("/player/heartbeat", {"ip": ip, "version": VERSION})
+        with self._telemetry_lock:
+            telemetry = dict(self._telemetry)
+        if self.playback_stop: telemetry.update(self.playback_stop.telemetry_snapshot())
+        self.recover_deliveries()
+        result = self.request("/player/heartbeat", {"ip": ip, "version": VERSION, **telemetry})
         if result.get("ok") is not True or not isinstance(result.get("server_time"), str):
             raise PlayerError("Heartbeat yanıtı geçersiz.")
         return result
+
+    def playlist(self):
+        result = self.request("/player/playlist")
+        if not isinstance(result.get("tracks"), list) or (result.get("playlist") is not None and not isinstance(result["playlist"], dict)):
+            raise PlayerError("Playlist yanıtı geçersiz.")
+        return result
+
+    def download_track(self, track, directory, stop):
+        return self.download_audio(track, directory, stop, "track")
+
+    def announcements(self):
+        result = self.request("/player/announcements")
+        if not isinstance(result.get("events"), list):
+            raise PlayerError("Anons yanıtı geçersiz.")
+        for event in result["events"]:
+            if (not isinstance(event, dict) or not isinstance(event.get("event_id"), str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", event["event_id"])):
+                raise PlayerError("Anons olay kimliği geçersiz.")
+        return result
+
+    def claim_announcement(self, event):
+        aid = event.get("id")
+        if not isinstance(aid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", aid):
+            raise PlayerError("Anons kimliği geçersiz.")
+        result = self.request("/player/announcements/" + aid + "/claim", {"event_id": event["event_id"]})
+        if type(result.get("claimed")) is not bool:
+            raise PlayerError("Anons tüketim yanıtı geçersiz.")
+        return result["claimed"]
+
+    def download_announcement(self, event, directory, stop):
+        return self.download_audio(event, directory, stop, "announcement")
+
+    def download_audio(self, track, directory, stop, kind):
+        tid = track.get("id")
+        if kind not in ("track", "announcement") or not isinstance(tid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", tid) or track.get("stream_url") != f"/api/audio/{kind}/{tid}":
+            raise PlayerError("Parça audio adresi geçersiz.")
+        # Construct the URL ourselves: never send a device key to a metadata URL.
+        request = Request(self.base + "/audio/" + kind + "/" + tid, headers={"X-Device-Key": self.key})
+        path = None
+        try:
+            with self.opener.open(request, timeout=30) as response:
+                declared = response.headers.get("Content-Length")
+                try:
+                    expected = int(declared) if declared is not None else None
+                except (TypeError, ValueError):
+                    raise PlayerError("Audio aktarım boyutu geçersiz.") from None
+                if expected is not None and not 0 < expected <= 25 * 1024 * 1024:
+                    raise PlayerError("Audio aktarım boyutu geçersiz.")
+                extensions = {"audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
+                              "audio/mp4": ".m4a", "audio/ogg": ".ogg", "audio/aac": ".aac"}
+                ext = extensions.get(response.headers.get_content_type())
+                if not ext:
+                    raise PlayerError("Audio yanıtı desteklenen ses türünde değil.")
+                path = Path(directory) / (tid + ext)
+                size = 0
+                with path.open("wb") as output:
+                    while not stop.is_set():
+                        chunk = response.read(64 * 1024)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > 25 * 1024 * 1024:
+                            raise PlayerError("Ses dosyası 25MB sınırını aşıyor.")
+                        output.write(chunk)
+                if stop.is_set() or size == 0:
+                    raise PlayerError("Ses indirme durduruldu veya dosya boş.")
+                if expected is not None and size != expected:
+                    raise PlayerError("Ses aktarımı tamamlanmadı; tekrar denenecek.")
+            return path
+        except HTTPError as exc:
+            exc.close()
+            if path:
+                path.unlink(missing_ok=True)
+            raise PlayerError(f"Audio erişimi reddedildi (HTTP {exc.code}).", exc.code) from None
+        except Exception as exc:
+            if path:
+                path.unlink(missing_ok=True)
+            if isinstance(exc, PlayerError):
+                raise
+            message = tls_error_message(exc)
+            if message:
+                raise PlayerError(message) from None
+            raise PlayerError("Ses indirilemedi. Ağ bağlantısı tekrar denenecek.") from None
 
 
 class Blob(ctypes.Structure):
@@ -115,7 +274,7 @@ def protect(data, decrypt=False):
 
 class Settings:
     def __init__(self, path=None):
-        self.path = Path(path) if path else Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "XRASPlayer" / "settings.json"
+        self.path = Path(path) if path else Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / ("XRASPlayerTest" if TEST_BUILD else "XRASPlayer") / "settings.json"
 
     def save(self, client):
         encrypted = base64.b64encode(protect(client.key.encode())).decode("ascii")
@@ -145,11 +304,20 @@ def run_session(client, stop, emit, save=None, interval=HEARTBEAT_SECONDS):
         try:
             if not verified:
                 config = client.config()
+                if callable(getattr(type(client), "initialize_journal", None)):
+                    client.initialize_journal(config)
+                    client.recover_deliveries()
+                if stop.is_set():
+                    break
                 if save:
                     save(client)
                 verified = True
                 emit("config", config)
+            if stop.is_set():
+                break
             result = client.heartbeat()
+            if stop.is_set():
+                break
             emit("online", result["server_time"])
         except (PlayerError, OSError) as exc:
             emit("error", str(exc))
@@ -162,70 +330,327 @@ def run_session(client, stop, emit, save=None, interval=HEARTBEAT_SECONDS):
 
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, instance=None, tray_factory=None, autostart=None):
         self.root, self.settings = root, Settings()
-        self.events, self.stop = queue.Queue(), threading.Event()
+        self.events, self.stop = queue.Queue(), PlaybackStop()
+        self.generation = 0
+        self.session_lock = threading.Lock()
+        self.entries = []
         self.worker = None
-        root.title("XRAS Windows Player — Kurulum ve Bağlantı")
-        root.geometry("560x320")
-        frame = ttk.Frame(root, padding=20)
-        frame.pack(fill="both", expand=True)
+        self.music_worker = None
+        self.instance = instance
+        self.tray = None
+        self.desktop_events = queue.Queue()
+        self.sessions = []
+        self.workers = []
+        self.exiting = False
         self.address, self.key = tk.StringVar(value="http://localhost:8000"), tk.StringVar()
         self.status, self.device = tk.StringVar(value="Bağlantı bekleniyor"), tk.StringVar()
-        for label, variable, mask in [("Backend adresi", self.address, ""), ("Cihaz anahtarı", self.key, "*")]:
-            ttk.Label(frame, text=label).pack(anchor="w")
-            ttk.Entry(frame, textvariable=variable, show=mask).pack(fill="x", pady=(2, 10))
-        self.button = ttk.Button(frame, text="Doğrula ve Bağlan", command=self.connect)
-        self.button.pack(anchor="w")
-        ttk.Button(frame, text="Bağlantıyı Durdur", command=self.stop.set).pack(anchor="w", pady=5)
-        ttk.Label(frame, textvariable=self.device, wraplength=510).pack(anchor="w", pady=5)
-        ttk.Label(frame, textvariable=self.status, wraplength=510).pack(anchor="w")
+        self.music_status = tk.StringVar(value="Müzik bekleniyor")
+        from desktop import AutoStart
+        self.autostart = autostart or AutoStart()
+        self.start_at_login = tk.BooleanVar(value=False)
+        try:
+            self.start_at_login.set(self.autostart.enabled())
+        except (OSError, PlayerError):
+            self.status.set("Windows başlangıç kaydı okunamadı.")
+        self.view = PlayerView(self)
+        self.entries, self.button = self.view.entries, self.view.connect_button
+        if tray_factory:
+            self.tray = tray_factory(root, self.desktop_events.put)
         try:
             client = self.settings.load()
             if client:
                 self.address.set(client.base)
                 self.key.set(client.key)
                 root.after(0, self.connect)
+                if "--background" in sys.argv and self.tray:
+                    root.after(0, self.hide_to_tray)
+            else:
+                self.pairing_after = root.after(0, self.view.open_pairing)
         except PlayerError as exc:
             self.status.set(str(exc))
-        root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(100, self.poll)
+            self.pairing_after = root.after(0, self.view.open_pairing)
+        root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+        self.poll_id = root.after(100, self.poll)
 
     def connect(self):
-        if self.worker and self.worker.is_alive():
+        if self.exiting:
+            return
+        if not self.stop.is_set() and ((self.worker and self.worker.is_alive()) or (self.music_worker and self.music_worker.is_alive())):
             return
         try:
             client = Client(self.address.get(), self.key.get())
         except PlayerError as exc:
             messagebox.showerror("Kurulum", str(exc))
             return
-        self.stop = threading.Event()
+        self.stop = PlaybackStop()
+        self.sessions = [stop for stop in self.sessions if not stop.is_set()]
+        self.sessions.append(self.stop)
+        self.workers = [worker for worker in self.workers if worker.is_alive()]
+        with self.session_lock:
+            self.generation += 1
+        generation = self.generation
+        session_stop = self.stop
+        self.music_worker = None
+        self.client = client
+        client.playback_stop = session_stop
+        self.emergency_busy = False
+        self.update_busy = False
         self.button.configure(state="disabled")
+        for entry in self.entries:
+            entry.configure(state="disabled")
         self.status.set("Config doğrulanıyor…")
-        self.worker = threading.Thread(target=run_session, args=(client, self.stop, lambda kind, value: self.events.put((kind, value)), self.settings.save), daemon=True)
+        if getattr(self, "view", None):
+            self.view.reset()
+        def save_current(client):
+            with self.session_lock:
+                if generation == self.generation and not session_stop.is_set():
+                    self.settings.save(client)
+        self.worker = threading.Thread(target=run_session, args=(client, session_stop, lambda kind, value: self.events.put((generation, kind, value)), save_current), daemon=True)
         self.worker.start()
+        self.workers.append(self.worker)
+
+    def stop_connection(self):
+        with self.session_lock:
+            self.generation += 1  # Ignore any late event from the old connection.
+        try:
+            self.stop.set()
+        except (PlayerError, OSError) as exc:
+            self.music_status.set(str(exc))
+        else:
+            self.music_status.set("Müzik durduruldu.")
+        self.button.configure(state="normal")
+        for entry in self.entries:
+            entry.configure(state="normal")
+        self.status.set("Bağlantı durduruldu.")
+        if getattr(self, "view", None):
+            self.view.reset()
+
+    def set_volume(self, volume):
+        if self.exiting or self.stop.is_set():
+            return
+        try:
+            self.stop.set_local_volume(volume)
+        except (PlayerError, OSError) as exc:
+            self.view.music_event("music", str(exc))
+
+    def refresh_emergency(self):
+        if self.exiting or self.stop.is_set() or not getattr(self, "client", None): return
+        generation, client = self.generation, self.client
+        def work():
+            try: self.events.put((generation, "emergency_quota", client.emergency_status()))
+            except PlayerError: self.events.put((generation, "emergency_error", "Hak bilgisi alınamadı; bağlantıyı kontrol edin."))
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start(); self.workers.append(worker)
+
+    def check_updates(self):
+        if self.exiting or self.stop.is_set() or not getattr(self, "client", None):
+            self.view.update_status.set("Güncelleme kontrolü için önce cihazı doğrulayın.")
+            return
+        if getattr(self, "update_busy", False): return
+        self.update_busy = True
+        generation, client = self.generation, self.client
+        self.view.update_status.set("Güncelleme bilgisi kontrol ediliyor…")
+        def work():
+            from updates import select_release
+            text = "Güncelleme bilgisi alınamadı veya doğrulanamadı."
+            try:
+                release = select_release(client.request("/player/releases"))
+                text = ("Yeni sürüm " + release["version"] + ": yönetici hash/imza doğrulamasıyla kurabilir. Otomatik kurulum yok.") if release else "Bu hedef için daha yeni yayınlanmış sürüm yok."
+            except PlayerError: pass
+            finally: self.events.put((generation, "update_result", text))
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start(); self.workers.append(worker)
+
+    def publish_emergency(self, text, email, password):
+        if self.exiting or self.stop.is_set() or getattr(self, "emergency_busy", False): return
+        if not text.strip() or len(text) > 100 or not email.strip() or not password:
+            self.view.emergency_result(False, "Metin ve yetkili personel bilgilerini girin."); return
+        self.emergency_busy = True
+        self.stop.emergency_pending = True
+        self.view.emergency_working()
+        generation, client, session = self.generation, self.client, self.stop
+        from emergency import run_emergency
+        def work():
+            try:
+                result = run_emergency(client, session, text, email, password)
+                self.events.put((generation, "emergency_result", result))
+            except Exception:
+                self.events.put((generation, "emergency_result", {"ok": False, "message": "Acil anons başarısız; tekrar bağlanıp hak durumunu kontrol edin."}))
+            finally: session.emergency_pending = False
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start(); self.workers.append(worker)
 
     def poll(self):
+        if getattr(self, "exiting", False):
+            return
+        if getattr(self, "instance", None) and self.instance.open_requested():
+            self.show_window()
+        desktop_events = getattr(self, "desktop_events", None)
+        while desktop_events is not None and not desktop_events.empty():
+            action = desktop_events.get_nowait()
+            if action == "exit":
+                self.close()
+                return
+            if action == "open":
+                self.show_window()
+            elif action == "announcement" and getattr(self, "view", None):
+                self.view.open_announcement()
+            elif action == "repair_tray":
+                if not self.tray.ensure_visible():
+                    self.show_window()
+            elif action == "tray_error":
+                self.show_window()
+                self.status.set("Sistem tepsisi işlemi başarısız; Player penceresi açıldı.")
         while not self.events.empty():
-            kind, value = self.events.get_nowait()
+            generation, kind, value = self.events.get_nowait()
+            if generation != self.generation:
+                continue
             if kind == "config":
                 self.device.set(f"{value['name']} | Cihaz: {value['device_id']} | Ses: %{value['volume']}")
+                self.refresh_emergency()
+                if getattr(self, "view", None):
+                    self.view.config_received(value)
+                if not self.stop.is_set() and not (self.music_worker and self.music_worker.is_alive()):
+                    from playback import run_music
+                    self.music_worker = threading.Thread(target=run_music, args=(self.client, self.stop, lambda kind, value, generation=generation: self.events.put((generation, kind, value))), daemon=True)
+                    self.music_worker.start()
+                    self.workers.append(self.music_worker)
             elif kind == "online":
                 self.status.set(f"Bağlı — Son heartbeat (UTC): {value}")
             elif kind == "error":
                 self.status.set(value)
             elif kind == "stopped":
+                was_stopping = self.stop.is_set()
+                self.stop.set()
                 self.button.configure(state="normal")
-                if self.stop.is_set():
+                for entry in self.entries:
+                    entry.configure(state="normal")
+                if was_stopping:
                     self.status.set("Bağlantı durduruldu.")
-        self.root.after(100, self.poll)
+                if getattr(self, "view", None):
+                    self.view.reset()
+                    if not was_stopping:
+                        self.view.open_pairing()
+            elif kind == "music":
+                self.music_status.set(value)
+            elif kind == "emergency_quota":
+                self.view.emergency_quota(value)
+            elif kind == "emergency_result":
+                self.emergency_busy = False
+                self.view.emergency_result(value["ok"], value["message"])
+                self.refresh_emergency()
+            elif kind == "emergency_error":
+                self.view.emergency_result(False, value)
+            elif kind == "update_result":
+                self.update_busy = False
+                self.view.update_status.set(value)
+            if kind in ("track", "volume", "music") and getattr(self, "view", None):
+                self.view.music_event(kind, value)
+        self.poll_id = self.root.after(100, self.poll)
+
+    def toggle_autostart(self):
+        enabled = self.start_at_login.get()
+        try:
+            self.autostart.set_enabled(enabled)
+        except (OSError, PlayerError):
+            self.start_at_login.set(not enabled)
+            messagebox.showerror("Windows başlangıcı", "Başlangıç kaydı değiştirilemedi. Python kurulumunu ve kullanıcı izinlerini kontrol edin.")
+
+    def hide_to_tray(self):
+        if self.exiting:
+            return
+        if self.tray and self.tray.ensure_visible():
+            if getattr(self, "view", None):
+                self.view.hide_auxiliary()
+            self.root.withdraw()
+        else:
+            self.status.set("Sistem tepsisi kullanılamıyor. Kapatmak için Çıkış düğmesini kullanın.")
+
+    def show_window(self):
+        if not self.exiting:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
 
     def close(self):
-        self.stop.set()
+        """Real Exit: stop immediately, then drain every current/previous session."""
+        if self.exiting:
+            return
+        self.exiting = True
+        if getattr(self, "pairing_after", None):
+            self.root.after_cancel(self.pairing_after)
+        self.root.after_cancel(self.poll_id)
+        self.stop_connection()
+        for stop in self.sessions:
+            try:
+                stop.set()
+            except (PlayerError, OSError):
+                self.music_status.set("Ses kaynakları kapatılırken hata oluştu.")
+        if self.tray:
+            self.tray.close()
+        self.show_exit_progress()
+
+    def show_exit_progress(self):
+        self.status.set("Player kapanıyor; bekleyen ağ işlemleri tamamlanıyor…")
+        self.button.configure(state="disabled")
+        for entry in self.entries:
+            entry.configure(state="disabled")
+        self.finish_exit()
+
+    def finish_exit(self):
+        if any(worker.is_alive() for worker in self.workers):
+            self.root.after(100, self.finish_exit)
+            return
+        for worker in self.workers:
+            worker.join()
+        if self.instance:
+            self.instance.close()
+            self.instance = None
         self.root.destroy()
 
 
+def main():
+    from desktop import SingleInstance, WindowsTray
+    instance = None
+    root = None
+    app = None
+    try:
+        validate_runtime()
+        instance = SingleInstance()
+        if not instance.primary:
+            return
+        root = tk.Tk()
+        app = App(root, instance=instance, tray_factory=WindowsTray)
+        root.mainloop()
+    except Exception as exc:
+        # Never display exception strings: HTTP exceptions may contain credentials.
+        import sys
+        if "--debug" in sys.argv:
+            import traceback
+            traceback.print_tb(sys.exc_info()[2])  # Stack frames only, no exception values.
+        message = str(exc) if isinstance(exc, PlayerError) else "Player başlatılamadı veya beklenmedik hata oluştu. Kurulumu onarın ve Windows ses/sertifika bileşenlerini kontrol edin."
+        messagebox.showerror("XRAS Windows Player", message)
+    finally:
+        if app:
+            for stop in app.sessions:
+                try:
+                    stop.set()
+                except (PlayerError, OSError):
+                    pass
+            for worker in app.workers:
+                worker.join()
+            if app.tray:
+                app.tray.close()
+        if instance:
+            instance.close()
+        if root:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+
 if __name__ == "__main__":
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    main()

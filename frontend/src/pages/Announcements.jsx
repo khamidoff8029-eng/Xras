@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { api } from "../lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, getList } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
@@ -18,22 +19,42 @@ const priorityClass = (p) =>
     : "bg-slate-100 text-slate-600 border-slate-200";
 
 export default function Announcements() {
+  const { isAdmin, customerId } = useAuth();
+  const [customers, setCustomers] = useState([]);
   const [items, setItems] = useState([]);
   const [branches, setBranches] = useState([]);
+  const [devices, setDevices] = useState([]);
+  const [broadcasting, setBroadcasting] = useState({});
+  const broadcastRef = useRef({});
   const [q, setQ] = useState("");
   const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
+  const pendingRef = useRef(null);
+  const [pending, setPending] = useState(null);
 
-  const load = () => api.get("/announcements").then((r) => setItems(r.data));
+  const load = () => getList("/announcements").then((r) => setItems(r.data)).catch((e) => toast.error(errMsg(e)));
   useEffect(() => {
     load();
-    api.get("/branches").then((r) => setBranches(r.data));
-  }, []);
+    getList("/branches").then((r) => setBranches(r.data)).catch((e) => toast.error(errMsg(e)));
+    getList("/devices").then((r) => setDevices(r.data)).catch((e) => toast.error(errMsg(e)));
+    if (isAdmin) getList("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
+  }, [isAdmin]);
 
   const branchName = useMemo(() => Object.fromEntries(branches.map((b) => [b.id, b.name])), [branches]);
   const filtered = items.filter((i) => !q || i.name.toLowerCase().includes(q.toLowerCase()));
 
   const submit = async (form) => {
+    const cid = isAdmin ? (dlg.mode === "create" ? form.customer_id : dlg.data.customer_id) : customerId;
+    if (!cid || (isAdmin && dlg.mode === "create" && !customers.some((c) => c.id === cid))) {
+      throw new Error("Lütfen müşteri seçin.");
+    }
+    if ((form.target_branch_ids || []).some((id) => !branches.some((b) => b.id === id && b.customer_id === cid))) {
+      throw new Error("Seçilen şubeler aynı müşteriye ait olmalı.");
+    }
+    if ((form.target_device_ids || []).some((id) => !devices.some((d) => d.id === id && d.customer_id === cid))) {
+      throw new Error("Seçilen cihazlar aynı müşteriye ait olmalı.");
+    }
     const body = {
+      ...(isAdmin && dlg.mode === "create" ? { customer_id: cid } : {}),
       name: form.name,
       message_text: form.message_text || "",
       duration: form.duration || "00:30",
@@ -46,23 +67,32 @@ export default function Announcements() {
     try {
       let annId;
       if (dlg.mode === "create") {
-        const r = await api.post("/announcements", body);
-        annId = r.data.id;
-        toast.success("Anons oluşturuldu");
+        if (pendingRef.current) {
+          if (pendingRef.current.customerId !== cid) throw new Error("Ses retry için kayıtlı müşteriyi koruyun; müşteri değişikliği yeni işlem gerektirir.");
+          annId = pendingRef.current.id;
+          await api.patch(`/announcements/${annId}`, { ...body, customer_id: undefined, active: form.audio_file ? false : body.active });
+        } else {
+          const r = await api.post("/announcements", { ...body, active: form.audio_file ? false : body.active });
+          annId = r.data.id;
+          pendingRef.current = { id: annId, customerId: cid, uploadedFile: null };
+          setPending(pendingRef.current);
+        }
       } else {
         await api.patch(`/announcements/${dlg.data.id}`, body);
         annId = dlg.data.id;
-        toast.success("Anons güncellendi");
       }
-      if (form.audio_file) {
+      if (form.audio_file && pendingRef.current?.uploadedFile !== form.audio_file) {
         const fd = new FormData();
         fd.append("file", form.audio_file);
         await api.post(`/announcements/${annId}/audio`, fd);
-        toast.success("Anons sesi yüklendi");
+        if (pendingRef.current) pendingRef.current.uploadedFile = form.audio_file;
       }
+      if (dlg.mode === "create" && form.audio_file) await api.patch(`/announcements/${annId}`, { active: body.active });
+      toast.success(dlg.mode === "create" ? "Anons oluşturuldu" : "Anons güncellendi");
+      pendingRef.current = null;
+      setPending(null);
       load();
     } catch (e) {
-      toast.error(errMsg(e));
       throw e;
     }
   };
@@ -77,12 +107,30 @@ export default function Announcements() {
     }
   };
 
+  const broadcast = async (a) => {
+    const request = broadcastRef.current[a.id] || { id: crypto.randomUUID(), busy: false };
+    if (request.busy) return;
+    request.busy = true;
+    broadcastRef.current[a.id] = request;
+    setBroadcasting((value) => ({ ...value, [a.id]: true }));
+    try {
+      await api.post(`/announcements/${a.id}/broadcast`, { request_id: request.id });
+      delete broadcastRef.current[a.id];
+      toast.success("Anons hedef cihazlar için sıraya alındı. Çevrimdışı cihazlar 5 dakika içinde bağlanmalı.");
+    } catch (error) {
+      toast.error(errMsg(error));
+    } finally {
+      request.busy = false;
+      setBroadcasting((value) => ({ ...value, [a.id]: false }));
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Anonslar & Sesli Mesajlar</h1>
-          <p className="text-sm text-slate-500 mt-1">Kampanya, güvenlik ve bilgi anonslarınızı yönetin</p>
+          <p className="text-sm text-slate-500 mt-1">Ses dosyasını yükleyin; Yayınla ile hedef cihazlarda bir kez oynatın. Zamanlanmış anonslar otomatik çalışır.</p>
         </div>
         <Button
           className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
@@ -142,7 +190,7 @@ export default function Announcements() {
                   <MapPin className="w-3 h-3 text-slate-400" />
                   <span className="truncate">
                     {(a.target_branch_ids || []).length === 0
-                      ? "Tüm şubeler"
+                      ? ((a.target_device_ids || []).length ? `${a.target_device_ids.length} cihaz` : "Tüm şubeler ve cihazlar")
                       : (a.target_branch_ids || []).map((id) => branchName[id]).filter(Boolean).slice(0, 3).join(", ") +
                         ((a.target_branch_ids || []).length > 3 ? ` +${a.target_branch_ids.length - 3}` : "")}
                   </span>
@@ -162,6 +210,10 @@ export default function Announcements() {
                     </Button>
                   )}
                   <div className="flex items-center gap-0.5">
+                    <Button size="sm" variant="outline" disabled={!a.active || !a.has_file || !!broadcasting[a.id]}
+                      data-testid={`broadcast-announcement-${a.id}`} onClick={() => broadcast(a)}>
+                      <Megaphone className="w-3.5 h-3.5 mr-1" /> Yayınla
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -192,9 +244,15 @@ export default function Announcements() {
 
       <FormDialog
         open={dlg.open}
-        onOpenChange={(v) => setDlg((d) => ({ ...d, open: v }))}
+        onOpenChange={(v) => { if (!v) { if (pendingRef.current) load(); pendingRef.current = null; setPending(null); } setDlg((d) => ({ ...d, open: v })); }}
+        description={pending ? "Kayıt pasif taslak olarak oluşturuldu. Yeniden deneme aynı kaydı kullanır. İptal ederseniz taslak listede kalır." : undefined}
         title={dlg.mode === "create" ? "Yeni Anons" : "Anonsu Düzenle"}
-        fields={[
+        fields={(form) => [
+          ...(isAdmin && dlg.mode === "create" ? [{
+            key: "customer_id", label: "Müşteri", type: "select", disabled: !!pending,
+            clearFields: ["target_branch_ids", "target_device_ids"],
+            options: customers.map((c) => ({ value: c.id, label: c.name })),
+          }] : []),
           { key: "name", label: "Anons Adı" },
           { key: "message_text", label: "Anons Metni", type: "textarea" },
           { key: "duration", label: "Süre", placeholder: "00:30" },
@@ -210,10 +268,16 @@ export default function Announcements() {
           { key: "priority", label: "Öncelik (1-10)", type: "number" },
           {
             key: "target_branch_ids",
-            label: "Hedef Şubeler (boş = tümü)",
+            label: "Hedef Şubeler (şube ve cihaz boşsa tümü)",
             type: "multiselect",
-            options: branches.map((b) => ({ value: b.id, label: b.name })),
+            options: branches.filter((b) => b.customer_id === (isAdmin
+              ? (dlg.mode === "create" ? form.customer_id : dlg.data.customer_id)
+              : customerId)).map((b) => ({ value: b.id, label: b.name })),
           },
+          { key: "target_device_ids", label: "Hedef Cihazlar", type: "multiselect",
+            options: devices.filter((d) => d.customer_id === (isAdmin
+              ? (dlg.mode === "create" ? form.customer_id : dlg.data.customer_id)
+              : customerId)).map((d) => ({ value: d.id, label: d.name })) },
           { key: "audio_file", label: "Ses Dosyası (MP3, WAV, M4A — maks 25MB)", type: "file" },
           { key: "active", label: "Aktif", type: "switch" },
         ]}

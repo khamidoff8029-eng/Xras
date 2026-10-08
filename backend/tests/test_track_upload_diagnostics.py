@@ -64,6 +64,8 @@ class TrackUploadDiagnosticsTests(unittest.TestCase):
 
     def test_storage_init_401_produces_500_not_validation_400(self):
         response = requests.Response()
+        from io import BytesIO
+        response.raw = BytesIO(b"")
         response.status_code = 401
         response.url = "https://storage.example/init"
         with patch.object(server, "storage_key", None), patch.object(server.requests, "post", return_value=response) as init:

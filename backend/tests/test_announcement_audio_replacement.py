@@ -1,3 +1,4 @@
+from tests.audit_support import FakeObjectStream, response_body
 """Announcement replacement failures must leave the previous audio playable."""
 import asyncio
 import copy
@@ -44,13 +45,15 @@ class AnnouncementReplacementTests(unittest.TestCase):
                     "storage_path" in query and f["storage_path"] == query["storage_path"]):
                     f.update(change["$set"])
         self.db.files.insert_one = AsyncMock(side_effect=insert)
+        self.db.storage_gc.update_one = AsyncMock()
+        self.db.storage_gc.find_one = AsyncMock(return_value=None)
         self.db.files.update_one = AsyncMock()
         self.db.files.update_many = AsyncMock(side_effect=retire)
         self.db.announcements.update_one = AsyncMock(side_effect=update)
         self.put = MagicMock(side_effect=lambda path, data, mime: {"path": path, "size": len(data)})
         for patcher in (patch.object(server, "db", self.db), patch.object(server, "put_object", self.put),
                         patch.object(server, "customer_transactions_supported", new=AsyncMock(return_value=False)),
-                        patch.object(server, "get_object", side_effect=lambda path: (path.encode(), "audio/mpeg"))):
+                        patch.object(server, "get_object", side_effect=lambda path: (FakeObjectStream(path.encode()), "audio/mpeg"))):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -72,7 +75,7 @@ class AnnouncementReplacementTests(unittest.TestCase):
         self.assertFalse(self.files[0]["is_deleted"])
         response = asyncio.run(server.stream_announcement(
             "announcement", {"kind": "device", "customer_id": "own"}))
-        self.assertEqual(response.body, b"old.mp3")
+        self.assertEqual(response_body(response), b"old.mp3")
 
     def test_storage_failure_preserves_old_audio(self):
         self.put.side_effect = RuntimeError("storage failed")
@@ -107,7 +110,7 @@ class AnnouncementReplacementTests(unittest.TestCase):
         self.assertFalse(self.files[1]["is_deleted"])
         response = asyncio.run(server.stream_announcement(
             "announcement", {"kind": "device", "customer_id": "own"}))
-        self.assertEqual(response.body, self.files[1]["storage_path"].encode())
+        self.assertEqual(response_body(response), self.files[1]["storage_path"].encode())
 
     def test_db_update_failure_preserves_old_and_retires_new_record(self):
         self.db.announcements.update_one.side_effect = RuntimeError("db failed")
@@ -135,7 +138,7 @@ class AnnouncementReplacementTests(unittest.TestCase):
         self.assertFalse(self.files[1]["is_deleted"])
         response = asyncio.run(server.stream_announcement(
             "announcement", {"kind": "device", "customer_id": "own"}))
-        self.assertEqual(response.body, self.files[1]["storage_path"].encode())
+        self.assertEqual(response_body(response), self.files[1]["storage_path"].encode())
 
 
 if __name__ == "__main__":

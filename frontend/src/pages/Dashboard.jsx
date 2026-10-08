@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Badge } from "../components/ui/badge";
@@ -16,6 +16,8 @@ import {
   Volume2,
 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
+import { errMsg } from "../components/FormDialog";
 
 const METRIC_CONFIG = [
   { key: "total_customers", label: "Toplam Müşteri", icon: Users, tone: "navy", testid: "metric-total-customers", adminOnly: true },
@@ -49,13 +51,13 @@ export default function Dashboard() {
     const params = customerId ? { customer_id: customerId } : {};
     Promise.all([
       api.get("/dashboard/summary", { params }),
-      api.get("/devices", { params }),
-      api.get("/schedules", { params }),
+      getList("/devices", { params }),
+      getList("/schedules", { params }),
     ]).then(([s, d, sc]) => {
       setSummary(s.data);
       setDevices(d.data);
       setSchedules(sc.data);
-    });
+    }).catch((e) => toast.error(errMsg(e)));
   }, [customerId]);
 
   const metrics = METRIC_CONFIG.filter((m) => !m.adminOnly || isAdmin);

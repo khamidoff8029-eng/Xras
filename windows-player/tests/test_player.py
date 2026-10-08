@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock
 
 from player import App, Client, PlayerError, Settings, run_session
+from release import VERSION
 
 
 class ApiTests(unittest.TestCase):
@@ -55,7 +56,7 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(self.client.heartbeat()["ok"])
         self.assertEqual([r[0] for r in self.requests], ["/api/player/config", "/api/player/heartbeat"])
         self.assertTrue(all(r[1] == "xpk_test-only" for r in self.requests))
-        self.assertEqual(self.requests[1][2]["version"], "0.1.0")
+        self.assertEqual(self.requests[1][2]["version"], VERSION)
         self.assertIn("ip", self.requests[1][2])
 
     def test_api_suffix_not_duplicated(self):
@@ -69,6 +70,8 @@ class ApiTests(unittest.TestCase):
                 self.client.config()
             self.assertEqual(raised.exception.status, status)
             self.assertNotIn(self.client.key, str(raised.exception))
+            if status == 401:
+                self.assertEqual(str(raised.exception), "Cihaz anahtarı geçersiz veya yetkisiz.")
 
     def test_redirect_does_not_forward_key(self):
         self.status = 302
@@ -112,6 +115,26 @@ class SessionTests(unittest.TestCase):
         save.assert_not_called()
         client.heartbeat.assert_not_called()
         stop.wait.assert_not_called()
+
+    def test_401_error_survives_ui_stop_event_and_unlocks_form(self):
+        import queue
+        from playback import PlaybackStop
+        app = App.__new__(App)
+        app.root = Mock()
+        app.events = queue.Queue()
+        app.generation = 1
+        app.stop = PlaybackStop()
+        app.status = Mock()
+        app.button = Mock()
+        app.entries = [Mock(), Mock()]
+        message = "Cihaz anahtarı geçersiz veya yetkisiz."
+        app.events.put((1, "error", message))
+        app.events.put((1, "stopped", None))
+        app.poll()
+        app.status.set.assert_called_once_with(message)
+        app.button.configure.assert_called_once_with(state="normal")
+        for entry in app.entries:
+            entry.configure.assert_called_once_with(state="normal")
 
     def test_network_failure_retries(self):
         client, stop = Mock(), Mock()
@@ -163,7 +186,10 @@ class WindowsTests(unittest.TestCase):
                 root.update()
                 self.assertEqual(app.status.get(), "Bağlantı bekleniyor")
         finally:
-            root.destroy()
+            if "app" in locals():
+                app.close()
+            else:
+                root.destroy()
 
 
 if __name__ == "__main__":

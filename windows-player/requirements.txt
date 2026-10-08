@@ -1,0 +1,6 @@
+# Runtime uses the Python standard library only: no pip packages required.
+# Tcl/Tk, _ssl/OpenSSL and the Windows Python Launcher come from the selected
+# Python distribution; they are not installed from this requirements file.
+# Windows 7 legacy installer reference: CPython 3.8.10 (EOL, audit/testing only).
+# EXE/installer build-only dependencies are pinned separately under packaging/.
+# A frozen end-user installation includes Python/Tk/SSL; no Python install needed.

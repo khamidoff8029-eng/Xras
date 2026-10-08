@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Badge } from "../components/ui/badge";
@@ -59,7 +59,7 @@ export default function Customers() {
 
 
   const load = () =>
-    api.get("/customers").then((r) => setCustomers(r.data));
+    getList("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
 
 
   useEffect(() => {
@@ -100,7 +100,7 @@ export default function Customers() {
 
       load();
     } catch (e) {
-      toast.error(errMsg(e));
+      throw e;
     }
   };
 
@@ -117,7 +117,7 @@ export default function Customers() {
       toast.success("Yönetici hesabı oluşturuldu");
       load();
     } catch (e) {
-      toast.error(errMsg(e));
+      throw e;
     }
   };
 

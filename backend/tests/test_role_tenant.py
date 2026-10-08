@@ -35,6 +35,8 @@ class RoleTenantTests(unittest.TestCase):
         self.db.__getitem__.return_value = self.collection
         self.db.tracks.insert_one = AsyncMock()
         self.db.tracks.find.return_value.to_list = AsyncMock(return_value=[])
+        self.db.tracks.find.return_value.sort.return_value = self.db.tracks.find.return_value
+        self.db.tracks.find.return_value.skip.return_value = self.db.tracks.find.return_value
         self.db.devices.update_one = AsyncMock()
         self.patcher = patch.object(server, "db", self.db)
         self.patcher.start()

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Badge } from "../components/ui/badge";
@@ -12,10 +12,12 @@ import { Search, RefreshCw, Volume2, Wifi, WifiOff, Pencil, Trash2, Plus, KeyRou
 import { toast } from "sonner";
 import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
 
-const fmtSeen = (iso) => (iso ? new Date(iso).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" }) : "—");
+const textValue = (value) => typeof value === "string" ? value : "";
+const fmtSeen = (iso) => (typeof iso === "string" && Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" }) : "—");
 
 export default function Devices() {
-  const { isAdmin } = useAuth();
+  const { isAdmin, customerId } = useAuth();
+  const [customers, setCustomers] = useState([]);
   const [devices, setDevices] = useState([]);
   const [branches, setBranches] = useState([]);
   const [playlists, setPlaylists] = useState([]);
@@ -23,13 +25,26 @@ export default function Devices() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
   const [newKey, setNewKey] = useState(null);
+  const [emergencyDlg, setEmergencyDlg] = useState({ open: false, data: {} });
 
-  const load = () => api.get("/devices").then((r) => setDevices(r.data));
+  const load = () => getList("/devices").then((r) => setDevices(r.data)).catch((e) => toast.error(errMsg(e)));
   useEffect(() => {
     load();
-    api.get("/branches").then((r) => setBranches(r.data));
-    api.get("/playlists").then((r) => setPlaylists(r.data));
+    getList("/branches").then((r) => setBranches(r.data)).catch((e) => toast.error(errMsg(e)));
+    getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e)));
+    if (isAdmin) getList("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
+  }, [isAdmin]);
+  useEffect(() => {
+    const timer = setInterval(() => getList("/devices").then((r) => setDevices(r.data)).catch(() => {}), 10000);
+    return () => clearInterval(timer);
   }, []);
+
+  const openEmergency = async (device) => {
+    try {
+      const response = await api.get(`/devices/${device.id}/emergency`);
+      setEmergencyDlg({ open: true, data: { ...response.data, id: device.id, name: device.name } });
+    } catch (error) { toast.error(errMsg(error)); }
+  };
 
   const filtered = devices.filter((d) => {
     if (statusFilter !== "all" && d.status !== statusFilter) return false;
@@ -38,42 +53,38 @@ export default function Devices() {
     return (
       d.name.toLowerCase().includes(t) ||
       (d.device_uid || "").toLowerCase().includes(t) ||
-      (d.ip || "").toLowerCase().includes(t) ||
+      textValue(d.ip).toLowerCase().includes(t) ||
       (d.branch_name || "").toLowerCase().includes(t)
     );
   });
 
   const submit = async (form) => {
-    try {
-      if (dlg.mode === "create") {
-        const branch = branches.find((b) => b.id === form.branch_id);
-        if (isAdmin && !branch?.customer_id) {
-          toast.error("Lütfen müşterisi belirli bir şube seçin.");
-          return;
-        }
-        const res = await api.post("/devices", {
-          ...(isAdmin ? { customer_id: branch.customer_id } : {}),
-          name: form.name,
-          branch_id: form.branch_id || null,
-          volume: form.volume ?? 50,
-          activated: !!form.activated,
-        });
-        toast.success("Cihaz oluşturuldu");
-        setNewKey({ name: res.data.name, api_key: res.data.api_key });
-      } else {
-        await api.patch(`/devices/${dlg.data.id}`, {
-          name: form.name,
-          branch_id: form.branch_id || null,
-          volume: form.volume,
-          activated: !!form.activated,
-          current_playlist_id: form.current_playlist_id || null,
-        });
-        toast.success("Cihaz güncellendi");
+    if (dlg.mode === "create") {
+      const branch = branches.find((b) => b.id === form.branch_id);
+      const cid = form.customer_id || branch?.customer_id;
+      if (isAdmin && !cid) {
+        throw new Error("Lütfen müşterisi belirli bir şube seçin.");
       }
-      load();
-    } catch (e) {
-      toast.error(errMsg(e));
+      const res = await api.post("/devices", {
+        ...(isAdmin ? { customer_id: cid } : {}),
+        name: form.name,
+        branch_id: form.branch_id || null,
+        volume: form.volume ?? 50,
+        activated: !!form.activated,
+      });
+      toast.success("Cihaz oluşturuldu");
+      setNewKey({ name: res.data.name, api_key: res.data.api_key });
+    } else {
+      await api.patch(`/devices/${dlg.data.id}`, {
+        name: form.name,
+        branch_id: form.branch_id || null,
+        volume: form.volume,
+        activated: !!form.activated,
+        current_playlist_id: form.current_playlist_id || null,
+      });
+      toast.success("Cihaz güncellendi");
     }
+    load();
   };
 
   const rotateKey = async (d) => {
@@ -96,27 +107,34 @@ export default function Devices() {
     }
   };
 
-  const fields = [
+  const fields = (form) => {
+    const cid = isAdmin ? (dlg.mode === "edit" ? dlg.data.customer_id : form.customer_id) : customerId;
+    return [
+    ...(isAdmin && dlg.mode === "create" ? [{ key: "customer_id", label: "Müşteri (şubesiz kayıt için gerekli)", type: "select",
+      clearValues: { branch_id: null, current_playlist_id: null }, options: customers.map((c) => ({ value: c.id, label: c.name })) }] : []),
     { key: "name", label: "Cihaz Adı", placeholder: "Örn. Mağaza Player" },
     {
       key: "branch_id",
       label: "Şube",
       type: "select",
+      nullable: true,
       placeholder: "Şube seçin",
-      options: branches.map((b) => ({ value: b.id, label: b.name })),
+      options: [{ value: null, label: "Atamayı kaldır" }, ...branches.filter((b) => !cid || b.customer_id === cid).map((b) => ({ value: b.id, label: b.name }))],
     },
     ...(dlg.mode === "edit"
       ? [{
           key: "current_playlist_id",
           label: "Atanmış Çalma Listesi",
           type: "select",
+          nullable: true,
           placeholder: "Çalma listesi seçin",
-          options: playlists.map((p) => ({ value: p.id, label: p.name })),
+          options: [{ value: null, label: "Atamayı kaldır" }, ...playlists.filter((p) => p.customer_id === cid).map((p) => ({ value: p.id, label: p.name }))],
         }]
       : []),
     { key: "volume", label: "Varsayılan Ses (0-100)", type: "number" },
     { key: "activated", label: "Aktif (Windows Player erişimi)", type: "switch" },
   ];
+  };
 
   return (
     <div className="space-y-6">
@@ -226,27 +244,39 @@ export default function Devices() {
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2 text-sm text-slate-700">
-                      {d.status === "online" && d.current_playlist !== "—" && (
+                      {d.status === "online" && d.playback_state === "playing" && (
                         <div className="flex items-end gap-0.5 h-4">
                           <span className="eq-bar" style={{ height: 12 }} />
                           <span className="eq-bar" style={{ height: 12 }} />
                           <span className="eq-bar" style={{ height: 12 }} />
                         </div>
                       )}
-                      <span className="truncate max-w-[160px]">{d.current_playlist}</span>
+                      <span className="truncate max-w-[180px]" data-testid={`device-track-${d.id}`}>
+                        {d.status === "online" && d.playback_state === "playing"
+                          ? (d.audio_source === "emergency" ? "Acil Anons" : d.audio_source === "announcement" ? "Normal Anons" : textValue(d.current_track_title) || textValue(d.current_track_id) || "Parça bilgisi yok")
+                          : "—"}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500" data-testid={`device-playback-${d.id}`}>
+                      {d.status === "online" ? ({ playing: "Çalıyor", retrying: "Tekrar deneniyor", stopped: "Durduruldu", idle: "Bekliyor", error: "Oynatma hatası" }[d.playback_state] || "Oynatma bilgisi yok") : "Çevrimdışı"}
+                      {d.status === "online" && typeof d.last_playback_error === "string" && d.last_playback_error ? ` · Hata: ${d.last_playback_error}` : ""}
                     </div>
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2 text-sm text-slate-700">
                       <Volume2 className="w-3.5 h-3.5 text-slate-400" />
-                      {d.volume}%
+                      {d.status === "online" && Number.isInteger(d.reported_volume) ? `${d.reported_volume}%` : "—"}
+                    </div>
+                    <div className="text-[11px] text-slate-500">Hedef: {d.volume}%
+                      {d.status === "online" && Number.isInteger(d.volume_revision) && d.applied_volume_revision !== d.volume_revision ? " · Onay bekleniyor" : ""}
                     </div>
                   </TableCell>
-                  <TableCell className="font-mono text-xs text-slate-600">{d.ip || "—"}</TableCell>
-                  <TableCell className="font-mono text-xs text-slate-600">{d.version ? `v${d.version}` : "—"}</TableCell>
+                  <TableCell className="font-mono text-xs text-slate-600">{textValue(d.ip) || "—"}</TableCell>
+                  <TableCell className="font-mono text-xs text-slate-600">{textValue(d.version) ? `v${d.version}` : "—"}</TableCell>
                   <TableCell className="text-xs text-slate-500">{fmtSeen(d.last_seen)}</TableCell>
                   <TableCell className="text-right">
                     <div className="inline-flex items-center gap-0.5">
+                      <Button variant="ghost" size="sm" data-testid={`device-emergency-${d.id}`} onClick={() => openEmergency(d)}>Acil haklar</Button>
                       <Button variant="ghost" size="icon" title="Anahtar Yenile" data-testid={`device-rotate-key-${d.id}`} onClick={() => rotateKey(d)}>
                         <KeyRound className="w-4 h-4 text-slate-500" />
                       </Button>
@@ -312,6 +342,23 @@ export default function Devices() {
           </div>
         </DialogContent>
       </Dialog>
+      {isAdmin ? <FormDialog open={emergencyDlg.open}
+        onOpenChange={(open) => setEmergencyDlg((value) => ({ ...value, open }))}
+        title="Cihaz Acil Anons Hakları"
+        description={`Ay: ${emergencyDlg.data.month || "—"} · Kullanılan: ${emergencyDlg.data.used ?? 0} · Bekleyen: ${emergencyDlg.data.reserved ?? 0} · Kalan: ${emergencyDlg.data.remaining ?? 0}. Takvim ayı seçilen saat dilimine göre hesaplanır; timezone/limit değişikliği geçmiş kullanımı silmez.`}
+        fields={[{ key: "limit", label: "Aylık limit", type: "number" }, { key: "timezone", label: "Saat dilimi (IANA)" },
+          { key: "locale", label: "Cihazda kurulu ses dili", type: "select", options: [{ value: "tr-TR", label: "Türkçe" }, { value: "en-US", label: "English" }] },
+          { key: "enabled", label: "Acil anons açık", type: "switch" }]}
+        initial={emergencyDlg.data} testid="emergency-policy-dialog"
+        onSubmit={async (form) => {
+          await api.patch(`/devices/${emergencyDlg.data.id}/emergency`, { limit: form.limit, timezone: form.timezone, locale: form.locale, enabled: !!form.enabled });
+          toast.success("Acil anons politikası güncellendi");
+        }} /> : <Dialog open={emergencyDlg.open} onOpenChange={(open) => setEmergencyDlg((value) => ({ ...value, open }))}>
+        <DialogContent data-testid="emergency-readonly-dialog"><DialogHeader><DialogTitle>Acil Anons Hakları</DialogTitle></DialogHeader>
+          <p>Ay: {emergencyDlg.data.month} · Kalan: {emergencyDlg.data.remaining} / {emergencyDlg.data.limit} · Kullanılan: {emergencyDlg.data.used} · Bekleyen: {emergencyDlg.data.reserved}</p>
+          <p>Limit ve saat dilimini yalnız XRAS değiştirebilir.</p>
+        </DialogContent>
+      </Dialog>}
     </div>
   );
 }

@@ -31,6 +31,18 @@ class Cursor:
     def __init__(self, cursor):
         self.cursor = cursor
 
+    def sort(self, *args):
+        self.cursor = self.cursor.sort(*args)
+        return self
+
+    def skip(self, value):
+        self.cursor = self.cursor.skip(value)
+        return self
+
+    def limit(self, value):
+        self.cursor = self.cursor.limit(value)
+        return self
+
     async def to_list(self, length):
         return list(self.cursor) if length is None else list(self.cursor)[:length]
 
@@ -45,7 +57,11 @@ class Collection:
         return Cursor(self.raw.find(*args, **kwargs))
 
     def aggregate(self, *args, **kwargs):
+        self.database.operations.append((self.raw.name, "aggregate", kwargs.pop("session", None)))
         return Cursor(self.raw.aggregate(*args, **kwargs))
+
+    def list_indexes(self):
+        return Cursor(self.raw.list_indexes())
 
     def __getattr__(self, name):
         async def call(*args, **kwargs):
@@ -58,7 +74,7 @@ class Collection:
 
 
 class Database:
-    def __init__(self, transactions=False):
+    def __init__(self, transactions=True):
         self.raw = mongomock.MongoClient(tz_aware=True).audit
         self.operations = []
         self.fail_operation = None
@@ -79,7 +95,7 @@ class Client:
         self.lock = asyncio.Lock()
 
     async def command(self, command):
-        return {"setName": "test", "logicalSessionTimeoutMinutes": 30} if self.transactions else {}
+        return {"setName": "test", "logicalSessionTimeoutMinutes": 30, "maxWireVersion": 17} if self.transactions else {}
 
     async def start_session(self):
         return Session(self)
@@ -109,3 +125,26 @@ class Session:
                     if docs:
                         raw[name].insert_many(docs)
                 raise
+
+
+class FakeObjectStream:
+    """Bounded in-memory storage adapter for authorization/replacement tests."""
+    def __init__(self, content):
+        self.content = content
+        self.closed = False
+
+    def __iter__(self):
+        try:
+            for offset in range(0, len(self.content), 65536):
+                yield self.content[offset:offset + 65536]
+        finally:
+            self.close()
+
+    def close(self):
+        self.closed = True
+
+
+def response_body(response):
+    async def consume():
+        return b"".join([chunk async for chunk in response.body_iterator])
+    return asyncio.run(consume())

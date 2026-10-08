@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Button } from "../components/ui/button";
@@ -29,14 +29,14 @@ export default function Branches() {
 
 
   const load = () =>
-    api.get("/branches").then((r) => setBranches(r.data));
+    getList("/branches").then((r) => setBranches(r.data)).catch((e) => toast.error(errMsg(e)));
 
 
   useEffect(() => {
     load();
 
     if (isAdmin) {
-      api.get("/customers").then((r) =>
+      getList("/customers").then((r) =>
         setCustomers(
           r.data.filter((c) => c.active)
         )
@@ -80,7 +80,7 @@ export default function Branches() {
 
       load();
     } catch (e) {
-      toast.error(errMsg(e));
+      throw e;
     }
   };
 

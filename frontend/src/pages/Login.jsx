@@ -5,7 +5,6 @@ import { useAuth } from "../context/AuthContext";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { Checkbox } from "../components/ui/checkbox";
 import { toast } from "sonner";
 import { ShieldCheck, Music4, Loader2 } from "lucide-react";
 
@@ -18,7 +17,6 @@ function fmtErr(detail) {
 export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
@@ -125,15 +123,10 @@ export default function Login() {
                 required
               />
             </div>
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 text-sm text-slate-600">
-                <Checkbox checked={remember} onCheckedChange={setRemember} data-testid="remember-me-checkbox" />
-                Beni Hatırla
-              </label>
-              <button type="button" className="text-sm text-[#8b6f2f] hover:text-[#C5A059] font-medium" data-testid="forgot-password-link">
-                Şifremi Unuttum
-              </button>
-            </div>
+            <p className="text-xs text-slate-500" data-testid="login-session-note">
+              Oturum bu tarayıcıda saklanır. Ortak cihazlarda çıkış yapın.
+              Parolanızı unuttuysanız Xras yöneticinizle iletişime geçin.
+            </p>
             <Button
               type="submit"
               disabled={loading}

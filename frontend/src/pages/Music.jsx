@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Button } from "../components/ui/button";
@@ -11,7 +11,7 @@ import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
 import { AudioPreviewButton } from "../components/AudioPreview";
 
 export default function Music() {
-  const { isAdmin } = useAuth();
+  const { isAdmin, customerId } = useAuth();
   const [customers, setCustomers] = useState([]);
   const [playlists, setPlaylists] = useState([]);
   const [tracks, setTracks] = useState([]);
@@ -19,27 +19,35 @@ export default function Music() {
   const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
   const [trackDlg, setTrackDlg] = useState(false);
 
-  const load = () => api.get("/playlists").then((r) => setPlaylists(r.data));
+  const load = () => getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e)));
   useEffect(() => {
     load();
-    api.get("/tracks").then((r) => setTracks(r.data));
+    getList("/tracks").then((r) => setTracks(r.data)).catch((e) => toast.error(errMsg(e)));
   }, []);
 
   useEffect(() => {
     if (isAdmin) {
-      api.get("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
+      getList("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
     }
   }, [isAdmin]);
 
   const filtered = playlists.filter((p) => !q || p.name.toLowerCase().includes(q.toLowerCase()));
 
   const submit = async (form) => {
+    const cid = isAdmin ? (dlg.mode === "create" ? form.customer_id : dlg.data.customer_id) : customerId;
+    if (isAdmin && dlg.mode === "create" && !customers.some((c) => c.id === cid)) {
+      throw new Error("Lütfen bir müşteri seçin.");
+    }
+    if ((form.track_ids || []).some((id) => !tracks.some((t) => t.id === id && t.customer_id === cid))) {
+      throw new Error("Yalnızca aynı müşteriye ait parçalar seçilebilir.");
+    }
     const body = {
       name: form.name,
       genre: form.genre || "",
       cover_hue: form.cover_hue ?? 210,
       track_ids: form.track_ids || [],
       active: !!form.active,
+      ...(isAdmin && dlg.mode === "create" ? { customer_id: cid } : {}),
     };
     try {
       if (dlg.mode === "create") {
@@ -51,7 +59,7 @@ export default function Music() {
       }
       load();
     } catch (e) {
-      toast.error(errMsg(e));
+      throw e;
     }
   };
 
@@ -75,8 +83,7 @@ export default function Music() {
         });
       }
       toast.success("Parça eklendi");
-      const r = await api.get("/tracks");
-      setTracks(r.data);
+      await getList("/tracks").then((r) => setTracks(r.data)).catch((e) => toast.error(errMsg(e)));
     } catch (e) {
       throw e;
     }
@@ -86,7 +93,7 @@ export default function Music() {
     try {
       await api.delete(`/tracks/${t.id}`);
       toast.success(`${t.title} silindi`);
-      const r = await api.get("/tracks");
+      const r = await getList("/tracks");
       setTracks(r.data);
     } catch (e) {
       toast.error(errMsg(e));
@@ -156,7 +163,8 @@ export default function Music() {
               <div className="absolute inset-0 flex items-end justify-end p-3">
                 <button
                   data-testid={`play-playlist-${p.id}`}
-                  onClick={() => toast.success(`${p.name} tüm şubelerde çalınıyor`)}
+                  disabled
+                  title="Toplu yayın henüz desteklenmiyor. Cihaz ekranından playlist atayın."
                   className="w-11 h-11 rounded-full bg-[#C5A059] text-white flex items-center justify-center shadow-lg shadow-[#C5A059]/40 hover:bg-[#B38F46] transition-colors translate-y-2 opacity-0 group-hover:translate-y-0 group-hover:opacity-100"
                 >
                   <Play className="w-4 h-4 ml-0.5" fill="currentColor" />
@@ -212,7 +220,11 @@ export default function Music() {
         open={dlg.open}
         onOpenChange={(v) => setDlg((d) => ({ ...d, open: v }))}
         title={dlg.mode === "create" ? "Yeni Çalma Listesi" : "Çalma Listesini Düzenle"}
-        fields={[
+        fields={(form) => [
+          ...(isAdmin && dlg.mode === "create" ? [{
+            key: "customer_id", label: "Müşteri", type: "select", clearFields: ["track_ids"],
+            options: customers.map((c) => ({ value: c.id, label: c.name })),
+          }] : []),
           { key: "name", label: "Liste Adı" },
           { key: "genre", label: "Tür" },
           { key: "cover_hue", label: "Kapak Rengi (0-360)", type: "number" },
@@ -220,7 +232,9 @@ export default function Music() {
             key: "track_ids",
             label: "Parçalar (sıralı seçim)",
             type: "multiselect",
-            options: tracks.map((t) => ({ value: t.id, label: `${t.title} — ${t.artist}` })),
+            options: tracks.filter((t) => t.customer_id === (isAdmin
+              ? (dlg.mode === "create" ? form.customer_id : dlg.data.customer_id)
+              : customerId)).map((t) => ({ value: t.id, label: `${t.title} — ${t.artist}` })),
           },
           { key: "active", label: "Aktif", type: "switch" },
         ]}
