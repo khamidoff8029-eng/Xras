@@ -145,7 +145,10 @@ class ControlsContracts:
         headers = {"X-Device-Key": "synthetic-key"}
         response = await self.http.post("/api/player/emergency/reserve", headers=headers, json=body)
         self.assertEqual(response.status_code, 401)
-        token = server.create_access_token("staff", STAFF["email"])
+        # Scheduling uses the fixture clock; JWT validation uses the real clock.
+        # Use the real clock for token creation too, without weakening expiry checks.
+        with patch.object(server, "datetime", datetime):
+            token = server.create_access_token("staff", STAFF["email"])
         response = await self.http.post("/api/player/emergency/reserve", headers={**headers, "Authorization": "Bearer " + token}, json=body)
         self.assertEqual(response.status_code, 200)
         await server.update_device("device", server.DeviceUpdateIn(volume=50), STAFF)
@@ -156,6 +159,18 @@ class ControlsContracts:
         self.assertEqual(response.status_code, 200)
         saved = await self.db.devices.find_one({"id": "device"})
         self.assertEqual((saved["audio_source"], saved["current_track_title"], saved["applied_volume_revision"]), ("emergency", "Test Track", 2))
+
+    async def test_expired_staff_token_is_rejected_without_reservation(self):
+        token = server.jwt.encode({
+            "sub": "staff", "email": STAFF["email"], "type": "access", "token_version": 0,
+            "exp": datetime.now(timezone.utc) - timedelta(seconds=60),
+        }, server.get_jwt_secret(), algorithm=server.JWT_ALGORITHM)
+        before = await self.db.emergency_requests.count_documents({})
+        response = await self.http.post("/api/player/emergency/reserve", headers={
+            "X-Device-Key": "synthetic-key", "Authorization": "Bearer " + token,
+        }, json={"request_id": uuid.uuid4().hex, "text_hash": "a" * 64, "locale": "tr-TR"})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(await self.db.emergency_requests.count_documents({}), before)
 
 
 class FakeControls(ControlsContracts, unittest.IsolatedAsyncioTestCase):

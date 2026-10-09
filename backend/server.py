@@ -286,11 +286,19 @@ def scoped_device_status(device, customer, branch=None):
 
 
 async def device_scope_maps(devices):
-    customers = await db.customers.find({"id": {"$in": list({d["customer_id"] for d in devices})}},
-        {"_id": 0, "id": 1, "active": 1}).to_list(None)
-    branches = await db.branches.find({"customer_id": {"$in": list({d["customer_id"] for d in devices})},
-        "id": {"$in": [d.get("branch_id") for d in devices if d.get("branch_id")]}},
-        {"_id": 0, "id": 1, "customer_id": 1, "active": 1}).to_list(None)
+    if not devices:
+        return {}, {}
+    customer_ids = list({d["customer_id"] for d in devices})
+    branch_ids = list({d["branch_id"] for d in devices if d.get("branch_id")})
+    async def read_branches():
+        if not branch_ids:
+            return []
+        return await db.branches.find({"customer_id": {"$in": customer_ids}, "id": {"$in": branch_ids}},
+            {"_id": 0, "id": 1, "customer_id": 1, "active": 1}).to_list(None)
+    customers, branches = await asyncio.gather(
+        db.customers.find({"id": {"$in": customer_ids}}, {"_id": 0, "id": 1, "active": 1}).to_list(None),
+        read_branches(),
+    )
     return {c["id"]: c for c in customers}, {(b["customer_id"], b["id"]): b for b in branches}
 
 def create_access_token(user_id: str, email: str, token_version: int = 0) -> str:
@@ -796,13 +804,15 @@ async def list_page(collection, query, projection, limit=None, offset=0, respons
     cursor = collection.find(query, projection).sort("id", 1).skip(offset)
     if limit is not None:
         cursor = cursor.limit(limit)
-    items = await cursor.to_list(None)
     if response is not None:
-        total = await collection.count_documents(query)
+        # These read-only operations do not share a transaction/session.
+        items, total = await asyncio.gather(cursor.to_list(None), collection.count_documents(query))
         more = offset + len(items) < total
         response.headers["X-Total-Count"] = str(total)
         response.headers["X-Has-More"] = str(more).lower()
         response.headers["X-Next-Offset"] = str(offset + len(items)) if more else ""
+    else:
+        items = await cursor.to_list(None)
     return items
 
 
@@ -812,17 +822,20 @@ async def list_page(collection, query, projection, limit=None, offset=0, respons
 async def list_customers(user: dict = Depends(require_xras), limit: PageLimit = None, offset: PageOffset = 0, response: Response = None):
     customers = await list_page(db.customers, {}, {"_id": 0, "_integrity_revision": 0}, limit, offset, response)
     ids = [c["id"] for c in customers]
-    counts = {}
-    for name in ("branches", "devices"):
-        rows = await db[name].aggregate([
+    if not ids:
+        return customers
+    async def read_counts(name):
+        return await db[name].aggregate([
             {"$match": {"customer_id": {"$in": ids}}},
             {"$group": {"_id": "$customer_id", "count": {"$sum": 1}}},
         ]).to_list(None)
-        counts[name] = {r["_id"]: r["count"] for r in rows}
-    managers = await db.users.find(
-        {"customer_id": {"$in": ids}, "role": "manager", "active": True},
-        {"_id": 0, "customer_id": 1, "name": 1, "email": 1}
-    ).to_list(None)
+    branch_counts, device_counts, managers = await asyncio.gather(
+        read_counts("branches"), read_counts("devices"),
+        db.users.find({"customer_id": {"$in": ids}, "role": "manager", "active": True},
+            {"_id": 0, "customer_id": 1, "name": 1, "email": 1}).to_list(None),
+    )
+    counts = {"branches": {r["_id"]: r["count"] for r in branch_counts},
+              "devices": {r["_id"]: r["count"] for r in device_counts}}
     manager_map = {}
     for manager in managers:
         manager_map.setdefault(manager["customer_id"], manager)
@@ -927,16 +940,16 @@ async def update_user(uid: str, body: UserUpdateIn, user: dict = Depends(require
 async def list_branches(customer_id: Optional[str] = None, user: dict = Depends(get_current_user), limit: PageLimit = None, offset: PageOffset = 0, response: Response = None):
     q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
     branches = await list_page(db.branches, q, {"_id": 0}, limit, offset, response)
-
+    if not branches:
+        return branches
     customer_ids = list({b["customer_id"] for b in branches})
-    devices = await db.devices.find(
+    devices, customers = await asyncio.gather(db.devices.find(
         {"customer_id": {"$in": customer_ids}, "branch_id": {"$in": [b["id"] for b in branches]}},
         {"_id": 0, "id": 1, "status": 1, "name": 1, "customer_id": 1, "branch_id": 1, "last_seen": 1, "activated": 1}
-    ).to_list(None)
-    device_map = {(d["customer_id"], d["branch_id"]): d for d in devices}
-    customers = await db.customers.find(
+    ).to_list(None), db.customers.find(
         {"id": {"$in": customer_ids}}, {"_id": 0, "id": 1, "name": 1, "active": 1}
-    ).to_list(None)
+    ).to_list(None))
+    device_map = {(d["customer_id"], d["branch_id"]): d for d in devices}
     customer_map = {c["id"]: c for c in customers}
     for b in branches:
         device = device_map.get((b["customer_id"], b["id"]))
@@ -1000,15 +1013,23 @@ async def list_devices(customer_id: Optional[str] = None, user: dict = Depends(g
     q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
     await refresh_device_statuses(q)
     devices = await list_page(db.devices, q, {"_id": 0, "api_key": 0}, limit, offset, response)
+    if not devices:
+        return devices
     customers = list({d["customer_id"] for d in devices})
-    maps = {}
-    for collection, field in (("branches", "branch_id"), ("playlists", "current_playlist_id")):
-        rows = await db[collection].find(
-            {"customer_id": {"$in": customers}, "id": {"$in": [d.get(field) for d in devices if d.get(field)]}},
+    async def read_related(collection, field):
+        ids = list({d[field] for d in devices if d.get(field)})
+        if not ids:
+            return []
+        return await db[collection].find(
+            {"customer_id": {"$in": customers}, "id": {"$in": ids}},
             {"_id": 0, "id": 1, "customer_id": 1, "name": 1, "active": 1}
         ).to_list(None)
-        maps[collection] = {(r["customer_id"], r["id"]): r for r in rows}
-    customer_rows = await db.customers.find({"id": {"$in": customers}}, {"_id": 0, "id": 1, "active": 1}).to_list(None)
+    branch_rows, playlist_rows, customer_rows = await asyncio.gather(
+        read_related("branches", "branch_id"), read_related("playlists", "current_playlist_id"),
+        db.customers.find({"id": {"$in": customers}}, {"_id": 0, "id": 1, "active": 1}).to_list(None),
+    )
+    maps = {"branches": {(r["customer_id"], r["id"]): r for r in branch_rows},
+            "playlists": {(r["customer_id"], r["id"]): r for r in playlist_rows}}
     customer_map = {c["id"]: c for c in customer_rows}
     for d in devices:
         branch = maps["branches"].get((d["customer_id"], d.get("branch_id")))
@@ -1869,7 +1890,8 @@ app.include_router(api_router)
 app.add_middleware(UploadLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
+    # Panel and Player use explicit Bearer/X-Device-Key headers, not cookies.
+    allow_credentials=False,
     allow_origins=deployment["cors"],
     allow_methods=["*"],
     allow_headers=["*"],

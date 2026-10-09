@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
@@ -19,11 +19,11 @@ export default function Music() {
   const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
   const [trackDlg, setTrackDlg] = useState(false);
 
-  const load = () => getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e)));
+  const load = useCallback(() => getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e))), []);
   useEffect(() => {
     load();
     getList("/tracks").then((r) => setTracks(r.data)).catch((e) => toast.error(errMsg(e)));
-  }, []);
+  }, [load]);
 
   useEffect(() => {
     if (isAdmin) {
@@ -31,7 +31,9 @@ export default function Music() {
     }
   }, [isAdmin]);
 
-  const filtered = playlists.filter((p) => !q || p.name.toLowerCase().includes(q.toLowerCase()));
+  const search = useDeferredValue(q.toLowerCase());
+  const filtered = useMemo(() => playlists.filter((p) => !search || p.name.toLowerCase().includes(search)), [playlists, search]);
+  const customerOptions = useMemo(() => customers.map((c) => ({ value: c.id, label: c.name })), [customers]);
 
   const submit = async (form) => {
     const cid = isAdmin ? (dlg.mode === "create" ? form.customer_id : dlg.data.customer_id) : customerId;
@@ -100,7 +102,7 @@ export default function Music() {
     }
   };
 
-  const remove = async (p) => {
+  const remove = useCallback(async (p) => {
     try {
       await api.delete(`/playlists/${p.id}`);
       toast.success(`${p.name} silindi`);
@@ -108,47 +110,9 @@ export default function Music() {
     } catch (e) {
       toast.error(errMsg(e));
     }
-  };
+  }, [load]);
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Müzik & Çalma Listeleri</h1>
-          <p className="text-sm text-slate-500 mt-1">Şubelerinize atanan küratörlü çalma listeleri · {tracks.length} parça</p>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            className="border-[#C5A059]/50 text-[#8b6f2f] hover:bg-[#C5A059]/10"
-            data-testid="add-track-button"
-            onClick={() => setTrackDlg(true)}
-          >
-            <Music4 className="w-4 h-4 mr-1.5" /> Yeni Parça
-          </Button>
-          <Button
-            className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
-            data-testid="add-playlist-button"
-            onClick={() => setDlg({ open: true, mode: "create", data: { active: true, cover_hue: 210, track_ids: [] } })}
-          >
-            <Plus className="w-4 h-4 mr-1.5" /> Yeni Çalma Listesi
-          </Button>
-        </div>
-      </div>
-
-      <div className="relative w-full sm:max-w-md">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-        <Input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Çalma listesi ara..."
-          className="pl-9 bg-white"
-          data-testid="playlists-search-input"
-        />
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-        {filtered.map((p) => (
+  const renderedList = useMemo(() => (filtered.map((p) => (
           <Card
             key={p.id}
             data-testid={`playlist-card-${p.id}`}
@@ -213,7 +177,47 @@ export default function Music() {
               </div>
             </div>
           </Card>
-        ))}
+        ))), [filtered, remove]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Müzik & Çalma Listeleri</h1>
+          <p className="text-sm text-slate-500 mt-1">Şubelerinize atanan küratörlü çalma listeleri · {tracks.length} parça</p>
+        </div>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            className="border-[#C5A059]/50 text-[#8b6f2f] hover:bg-[#C5A059]/10"
+            data-testid="add-track-button"
+            onClick={() => setTrackDlg(true)}
+          >
+            <Music4 className="w-4 h-4 mr-1.5" /> Yeni Parça
+          </Button>
+          <Button
+            className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
+            data-testid="add-playlist-button"
+            onClick={() => setDlg({ open: true, mode: "create", data: { active: true, cover_hue: 210, track_ids: [] } })}
+          >
+            <Plus className="w-4 h-4 mr-1.5" /> Yeni Çalma Listesi
+          </Button>
+        </div>
+      </div>
+
+      <div className="relative w-full sm:max-w-md">
+        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <Input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Çalma listesi ara..."
+          className="pl-9 bg-white"
+          data-testid="playlists-search-input"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+        {renderedList}
       </div>
 
       <FormDialog
@@ -223,7 +227,7 @@ export default function Music() {
         fields={(form) => [
           ...(isAdmin && dlg.mode === "create" ? [{
             key: "customer_id", label: "Müşteri", type: "select", clearFields: ["track_ids"],
-            options: customers.map((c) => ({ value: c.id, label: c.name })),
+            options: customerOptions,
           }] : []),
           { key: "name", label: "Liste Adı" },
           { key: "genre", label: "Tür" },
@@ -291,7 +295,7 @@ export default function Music() {
         fields={[
           ...(isAdmin ? [{
             key: "customer_id", label: "Müşteri", type: "select",
-            options: customers.map((c) => ({ value: c.id, label: c.name })),
+            options: customerOptions,
           }] : []),
           { key: "title", label: "Parça Adı" },
           { key: "artist", label: "Sanatçı" },

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
@@ -28,8 +28,8 @@ export default function Branches() {
   });
 
 
-  const load = () =>
-    getList("/branches").then((r) => setBranches(r.data)).catch((e) => toast.error(errMsg(e)));
+  const load = useCallback(() =>
+    getList("/branches").then((r) => setBranches(r.data)).catch((e) => toast.error(errMsg(e))), []);
 
 
   useEffect(() => {
@@ -40,17 +40,18 @@ export default function Branches() {
         setCustomers(
           r.data.filter((c) => c.active)
         )
-      );
+      ).catch((e) => toast.error(errMsg(e)));
     }
-  }, [isAdmin]);
+  }, [isAdmin, load]);
 
 
-  const filtered = branches.filter(
+  const search = useDeferredValue(q.toLowerCase());
+  const filtered = useMemo(() => branches.filter(
     (b) =>
-      !q ||
-      b.name.toLowerCase().includes(q.toLowerCase()) ||
-      (b.city || "").toLowerCase().includes(q.toLowerCase())
-  );
+      !search ||
+      b.name.toLowerCase().includes(search) ||
+      (b.city || "").toLowerCase().includes(search)
+  ), [branches, search]);
 
 
   const submit = async (form) => {
@@ -85,7 +86,7 @@ export default function Branches() {
   };
 
 
-  const remove = async (b) => {
+  const remove = useCallback(async (b) => {
     try {
       await api.delete(`/branches/${b.id}`);
 
@@ -95,7 +96,7 @@ export default function Branches() {
     } catch (e) {
       toast.error(errMsg(e));
     }
-  };
+  }, [load]);
 
 
   const fields = [
@@ -140,58 +141,7 @@ export default function Branches() {
   ];
 
 
-  return (
-    <div className="space-y-6">
-
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-            Şubeler
-          </h1>
-
-          <p className="text-sm text-slate-500 mt-1">
-            Fiziksel lokasyonlarınızı ve atanmış cihazları yönetin
-          </p>
-        </div>
-
-
-        <Button
-          className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
-          data-testid="add-branch-button"
-          onClick={() =>
-            setDlg({
-              open: true,
-              mode: "create",
-              data: { active: true },
-            })
-          }
-        >
-          <Plus className="w-4 h-4 mr-1.5" />
-          Yeni Şube
-        </Button>
-
-      </div>
-
-
-      <div className="relative w-full sm:max-w-md">
-
-        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-
-        <Input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Şube veya şehir ara..."
-          className="pl-9 bg-white"
-          data-testid="branches-search-input"
-        />
-
-      </div>
-
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-
-        {filtered.map((b) => {
+  const renderedList = useMemo(() => (filtered.map((b) => {
 
   const deviceStatus =
     b.device?.status || "offline";
@@ -338,7 +288,60 @@ export default function Branches() {
 
             </Card>
           );
-        })}
+        })), [filtered, isAdmin, remove]);
+
+  return (
+    <div className="space-y-6">
+
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            Şubeler
+          </h1>
+
+          <p className="text-sm text-slate-500 mt-1">
+            Fiziksel lokasyonlarınızı ve atanmış cihazları yönetin
+          </p>
+        </div>
+
+
+        <Button
+          className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
+          data-testid="add-branch-button"
+          onClick={() =>
+            setDlg({
+              open: true,
+              mode: "create",
+              data: { active: true },
+            })
+          }
+        >
+          <Plus className="w-4 h-4 mr-1.5" />
+          Yeni Şube
+        </Button>
+
+      </div>
+
+
+      <div className="relative w-full sm:max-w-md">
+
+        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+
+        <Input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Şube veya şehir ara..."
+          className="pl-9 bg-white"
+          data-testid="branches-search-input"
+        />
+
+      </div>
+
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+
+        {renderedList}
 
       </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
@@ -58,23 +58,24 @@ export default function Customers() {
   const [mgrDlg, setMgrDlg] = useState(false);
 
 
-  const load = () =>
-    getList("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
+  const load = useCallback(() =>
+    getList("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e))), []);
 
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
 
-  const filtered = customers.filter(
+  const search = useDeferredValue(q.toLowerCase());
+  const filtered = useMemo(() => customers.filter(
     (c) =>
-      !q ||
-      c.name.toLowerCase().includes(q.toLowerCase()) ||
+      !search ||
+      c.name.toLowerCase().includes(search) ||
       (c.manager_name || "")
         .toLowerCase()
-        .includes(q.toLowerCase())
-  );
+        .includes(search)
+  ), [customers, search]);
 
 
   const submitCustomer = async (form) => {
@@ -122,7 +123,7 @@ export default function Customers() {
   };
 
 
-  const deleteCustomer = async (c) => {
+  const deleteCustomer = useCallback(async (c) => {
     try {
       await api.delete(`/customers/${c.id}`);
 
@@ -132,127 +133,10 @@ export default function Customers() {
     } catch (e) {
       toast.error(errMsg(e));
     }
-  };
+  }, [load]);
 
 
-  return (
-    <div className="space-y-6">
-
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-            Müşteriler & Yöneticiler
-          </h1>
-
-          <p className="text-sm text-slate-500 mt-1">
-            Xras platformundaki tüm işletme hesapları
-          </p>
-        </div>
-
-
-        <div className="flex gap-2">
-
-          <Button
-            variant="outline"
-            className="border-[#C5A059]/50 text-[#8b6f2f] hover:bg-[#C5A059]/10"
-            data-testid="add-manager-button"
-            onClick={() => setMgrDlg(true)}
-          >
-            <UserPlus className="w-4 h-4 mr-1.5" />
-            Yeni Yönetici
-          </Button>
-
-
-          <Button
-            className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
-            data-testid="add-customer-button"
-            onClick={() =>
-              setDlg({
-                open: true,
-                mode: "create",
-                data: { active: true },
-              })
-            }
-          >
-            <Plus className="w-4 h-4 mr-1.5" />
-            Yeni Müşteri
-          </Button>
-
-        </div>
-      </div>
-
-
-      <Card className="bg-white border-slate-200/80 shadow-sm overflow-hidden">
-
-        <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-3 items-center justify-between">
-
-          <div className="relative w-full sm:w-96">
-
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-
-            <Input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Müşteri veya yönetici ara..."
-              className="pl-9 bg-white"
-              data-testid="customers-search-input"
-            />
-
-          </div>
-
-
-          <div className="text-xs text-slate-500 font-mono uppercase tracking-widest">
-            {filtered.length} kayıt
-          </div>
-
-        </div>
-
-
-        <div className="overflow-x-auto">
-
-          <Table>
-
-            <TableHeader>
-              <TableRow className="bg-slate-50/60">
-
-                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Müşteri
-                </TableHead>
-
-                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Yönetici
-                </TableHead>
-
-                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  İletişim
-                </TableHead>
-
-                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500 text-center">
-                  Şubeler
-                </TableHead>
-
-                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500 text-center">
-                  Cihazlar
-                </TableHead>
-
-                {isAdmin && (
-                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Durum
-                </TableHead>
-                )}
-
-                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500 text-right">
-                  İşlemler
-                </TableHead>
-
-              </TableRow>
-            </TableHeader>
-
-
-            <TableBody>
-
-              {filtered.map((c) => (
+  const renderedList = useMemo(() => (filtered.map((c) => (
 
                 <TableRow
                   key={c.id}
@@ -393,7 +277,126 @@ export default function Customers() {
 
                 </TableRow>
 
-              ))}
+              ))), [filtered, isAdmin, deleteCustomer]);
+
+  return (
+    <div className="space-y-6">
+
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            Müşteriler & Yöneticiler
+          </h1>
+
+          <p className="text-sm text-slate-500 mt-1">
+            Xras platformundaki tüm işletme hesapları
+          </p>
+        </div>
+
+
+        <div className="flex gap-2">
+
+          <Button
+            variant="outline"
+            className="border-[#C5A059]/50 text-[#8b6f2f] hover:bg-[#C5A059]/10"
+            data-testid="add-manager-button"
+            onClick={() => setMgrDlg(true)}
+          >
+            <UserPlus className="w-4 h-4 mr-1.5" />
+            Yeni Yönetici
+          </Button>
+
+
+          <Button
+            className="bg-[#0F172A] hover:bg-[#1E293B] text-white"
+            data-testid="add-customer-button"
+            onClick={() =>
+              setDlg({
+                open: true,
+                mode: "create",
+                data: { active: true },
+              })
+            }
+          >
+            <Plus className="w-4 h-4 mr-1.5" />
+            Yeni Müşteri
+          </Button>
+
+        </div>
+      </div>
+
+
+      <Card className="bg-white border-slate-200/80 shadow-sm overflow-hidden">
+
+        <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-3 items-center justify-between">
+
+          <div className="relative w-full sm:w-96">
+
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Müşteri veya yönetici ara..."
+              className="pl-9 bg-white"
+              data-testid="customers-search-input"
+            />
+
+          </div>
+
+
+          <div className="text-xs text-slate-500 font-mono uppercase tracking-widest">
+            {filtered.length} kayıt
+          </div>
+
+        </div>
+
+
+        <div className="overflow-x-auto">
+
+          <Table>
+
+            <TableHeader>
+              <TableRow className="bg-slate-50/60">
+
+                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Müşteri
+                </TableHead>
+
+                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Yönetici
+                </TableHead>
+
+                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  İletişim
+                </TableHead>
+
+                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500 text-center">
+                  Şubeler
+                </TableHead>
+
+                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500 text-center">
+                  Cihazlar
+                </TableHead>
+
+                {isAdmin && (
+                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Durum
+                </TableHead>
+                )}
+
+                <TableHead className="text-xs font-semibold uppercase tracking-wider text-slate-500 text-right">
+                  İşlemler
+                </TableHead>
+
+              </TableRow>
+            </TableHeader>
+
+
+            <TableBody>
+
+              {renderedList}
 
             </TableBody>
 

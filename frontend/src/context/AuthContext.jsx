@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { clearListCache } from "../lib/api";
 
 const AuthContext = createContext(null);
 const STORAGE_KEY = "xras_auth";
@@ -18,13 +19,24 @@ export function AuthProvider({ children }) {
     else localStorage.removeItem(STORAGE_KEY);
   }, [session]);
 
-  const login = (token, user) => setSession({ token, user });
-  const logout = () => setSession(null);
+  const login = useCallback((token, user) => {
+    clearListCache();
+    const next = { token, user };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    setSession(next);
+  }, []);
+  const logout = useCallback(() => {
+    clearListCache();
+    localStorage.removeItem(STORAGE_KEY);
+    setSession(null);
+  }, []);
 
   const user = session?.user || null;
+  const value = useMemo(() => ({ user, token: session?.token || null, login, logout,
+    isAdmin: user?.role === "xras", customerId: user?.customer_id || null }), [user, session, login, logout]);
 
   return (
-    <AuthContext.Provider value={{ user, token: session?.token || null, login, logout, isAdmin: user?.role === "xras", customerId: user?.customer_id || null }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );
