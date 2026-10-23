@@ -25,6 +25,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
+import ManagerPasswordDialog from "../components/ManagerPasswordDialog";
 import {
   FormDialog,
   ConfirmDelete,
@@ -56,6 +57,7 @@ export default function Customers() {
     data: {},
   });
   const [mgrDlg, setMgrDlg] = useState(false);
+  const [passwordCustomer, setPasswordCustomer] = useState(null);
 
 
   const load = useCallback(() =>
@@ -425,7 +427,19 @@ export default function Customers() {
         initial={dlg.data}
         onSubmit={submitCustomer}
         testid="customer-form-dialog"
-      />
+      >
+        {isAdmin && dlg.mode === "edit" && (
+          <Button type="button" variant="outline" data-testid="customer-manager-password"
+            onClick={() => setPasswordCustomer(dlg.data)}>
+            Yönetici Şifresini Değiştir
+          </Button>
+        )}
+      </FormDialog>
+
+      {isAdmin && passwordCustomer && (
+        <ManagerPasswordDialog key={passwordCustomer.id} customer={passwordCustomer}
+          onClose={() => setPasswordCustomer(null)} />
+      )}
 
 
       {/* YÖNETİCİ EKLE */}

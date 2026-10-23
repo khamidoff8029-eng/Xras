@@ -64,7 +64,7 @@ class SessionAndWriteTests(unittest.TestCase):
                                        server.get_jwt_secret(), algorithm=server.JWT_ALGORITHM)
             token = (await server.login(server.LoginIn(email=self.user["email"], password="old"), None))["access_token"]
             self.assertEqual((await server.get_current_user(self.request(legacy)))["id"], "u")
-            await server.update_user("u", server.UserUpdateIn(password="new-password"), {"role": "xras"})
+            await server.update_user("u", server.UserUpdateIn(password="new-password"), {"role": "xras", "id": "test-central-admin"})
             for old in (legacy, token):
                 for authenticate in (server.get_current_user, server.get_audio_principal):
                     with self.assertRaises(HTTPException) as caught:
@@ -73,9 +73,9 @@ class SessionAndWriteTests(unittest.TestCase):
             fresh = (await server.login(server.LoginIn(email=self.user["email"], password="new-password"), None))["access_token"]
             self.assertEqual((await server.get_current_user(self.request(fresh)))["role"], "manager")
             self.assertEqual((await server.get_audio_principal(self.request(fresh)))["customer_id"], "own")
-            await server.update_user("u", server.UserUpdateIn(name="Renamed"), {"role": "xras"})
+            await server.update_user("u", server.UserUpdateIn(name="Renamed"), {"role": "xras", "id": "test-central-admin"})
             self.assertEqual((await server.get_current_user(self.request(fresh)))["name"], "Renamed")
-            await server.update_user("u", server.UserUpdateIn(active=False), {"role": "xras"})
+            await server.update_user("u", server.UserUpdateIn(active=False), {"role": "xras", "id": "test-central-admin"})
             with self.assertRaises(HTTPException):
                 await server.get_audio_principal(self.request(fresh))
         asyncio.run(run())
@@ -91,7 +91,7 @@ class SessionAndWriteTests(unittest.TestCase):
     def test_concurrent_password_changes_increment_session_generation(self):
         async def run():
             await asyncio.gather(*(server.update_user("u", server.UserUpdateIn(password="new-password-" + str(i)),
-                                                     {"role": "xras"}) for i in range(2)))
+                                                     {"role": "xras", "id": "test-central-admin"}) for i in range(2)))
             self.assertEqual(self.db.raw.users.find_one({"id": "u"})["token_version"], 2)
         asyncio.run(run())
 

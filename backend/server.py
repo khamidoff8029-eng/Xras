@@ -1,6 +1,7 @@
 from dotenv import load_dotenv
 load_dotenv()
 
+from fastapi.exceptions import RequestValidationError
 from fastapi import Query, FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Response
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -52,6 +53,13 @@ except Exception:
 db = client[os.environ['DB_NAME']]
 
 app = FastAPI(title="Xras API")
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error(request: Request, exc: RequestValidationError):
+    # Validation responses must not echo passwords or other submitted secrets.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": list(error["loc"]), "msg": error["msg"], "type": error["type"]}
+        for error in exc.errors()
+    ]})
 api_router = APIRouter(prefix="/api", route_class=UploadRoute)
 
 JWT_ALGORITHM = "HS256"
@@ -897,6 +905,14 @@ async def delete_customer(cid: str, user: dict = Depends(require_xras)):
 
 # ---------- users / managers (xras only) ----------
 
+@api_router.get("/customers/{cid}/managers")
+async def list_customer_managers(cid: str, user: dict = Depends(require_xras), limit: PageLimit = None, offset: PageOffset = 0, response: Response = None):
+    if not await db.customers.find_one({"id": cid}, {"_id": 0, "id": 1}):
+        raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
+    return await list_page(db.users, {"customer_id": cid, "role": "manager"},
+                           {"_id": 0, "id": 1, "name": 1, "email": 1, "active": 1},
+                           limit, offset, response)
+
 @api_router.get("/users")
 async def list_users(user: dict = Depends(require_xras), limit: PageLimit = None, offset: PageOffset = 0, response: Response = None):
     return await list_page(db.users, {}, {"_id": 0, "password_hash": 0}, limit, offset, response)
@@ -926,9 +942,10 @@ async def update_user(uid: str, body: UserUpdateIn, user: dict = Depends(require
         upd["password_hash"] = await run_in_threadpool(hash_password, upd.pop("password"))
     if not upd:
         raise HTTPException(status_code=400, detail="Güncellenecek alan yok")
-    change = {"$set": upd}
     if password_changed:
-        change["$inc"] = {"token_version": 1}
+        from password_audit import change_user_password
+        return await change_user_password(db, uid, upd, user, now_iso)
+    change = {"$set": upd}
     res = await db.users.update_one({"id": uid}, change)
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")

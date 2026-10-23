@@ -11,7 +11,7 @@ import { Checkbox } from "./ui/checkbox";
 import { toast } from "sonner";
 
 const EMPTY_FORM = {};
-export function FormDialog({ open, onOpenChange, title, description, fields, initial = EMPTY_FORM, onSubmit, submitLabel = "Kaydet", testid }) {
+export function FormDialog({ open, onOpenChange, title, description, fields, initial = EMPTY_FORM, onSubmit, submitLabel = "Kaydet", testid, children }) {
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -102,6 +102,7 @@ export function FormDialog({ open, onOpenChange, title, description, fields, ini
             </div>
           ))}
         </div>
+        {children}
         <DialogFooter>
           <Button disabled={busy} variant="ghost" onClick={() => onOpenChange(false)} data-testid={`${testid}-cancel`}>İptal</Button>
           <Button disabled={busy} onClick={submit} className="bg-[#C5A059] hover:bg-[#B38F46] text-white" data-testid={`${testid}-submit`}>
