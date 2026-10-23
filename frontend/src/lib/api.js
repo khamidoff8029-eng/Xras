@@ -19,7 +19,7 @@ const CUSTOMER_CACHE_MS = 30000;
 
 function sessionKey() {
   try {
-    const session = JSON.parse(localStorage.getItem("xras_auth") || "null");
+    const session = JSON.parse(sessionStorage.getItem("xras_auth") || "null");
     return session ? JSON.stringify([session.token, session.user?.id, session.user?.role, session.user?.customer_id]) : "";
   } catch { return ""; }
 }
@@ -73,7 +73,7 @@ async function fetchList(path, options = {}) {
 
 api.interceptors.request.use((config) => {
   try {
-    const raw = localStorage.getItem("xras_auth");
+    const raw = sessionStorage.getItem("xras_auth");
     if (raw) {
       const { token } = JSON.parse(raw);
       if (token) config.headers.Authorization = `Bearer ${token}`;
@@ -91,7 +91,7 @@ api.interceptors.response.use(
   (err) => {
     if (err?.response?.status === 401) {
       clearListCache();
-      localStorage.removeItem("xras_auth");
+      sessionStorage.removeItem("xras_auth");
       if (!window.location.pathname.startsWith("/giris")) window.location.href = "/giris";
     }
     return Promise.reject(err);

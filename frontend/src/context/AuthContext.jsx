@@ -7,7 +7,7 @@ const STORAGE_KEY = "xras_auth";
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = sessionStorage.getItem(STORAGE_KEY);
       return raw ? JSON.parse(raw) : null;
     } catch {
       return null;
@@ -15,19 +15,19 @@ export function AuthProvider({ children }) {
   });
 
   useEffect(() => {
-    if (session) localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-    else localStorage.removeItem(STORAGE_KEY);
+    if (session) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    else sessionStorage.removeItem(STORAGE_KEY);
   }, [session]);
 
   const login = useCallback((token, user) => {
     clearListCache();
     const next = { token, user };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     setSession(next);
   }, []);
   const logout = useCallback(() => {
     clearListCache();
-    localStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem(STORAGE_KEY);
     setSession(null);
   }, []);
 
