@@ -62,13 +62,14 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_slow_bcrypt_hash_does_not_block_timer_or_heartbeat(self):
         self.database.raw.users.insert_one({"id": "user", "role": "manager"})
         await self.while_worker_blocked(lambda: server.update_user("user", server.UserUpdateIn(
-            password="synthetic-password"), XRAS), "hash_password", "synthetic-hash")
+            password="synthetic-password"), {**XRAS, "id": "synthetic-admin"}), "hash_password", "synthetic-hash")
 
     async def test_slow_audio_parser_does_not_block_timer_or_heartbeat(self):
+        parser = server.validate_audio_content
         with patch.object(server, "put_object", side_effect=lambda path, data, mime: {"path": path, "size": len(data)}):
             await self.while_worker_blocked(
                 lambda: server.save_audio_upload(UploadFile(filename="a.wav", file=BytesIO(wav_bytes())), "own", "track", "track"),
-                "validate_audio_content", None)
+                "validate_audio_content", parser)
 
     async def test_slow_get_headers_does_not_block_timer_or_heartbeat(self):
         self.database.raw.tracks.insert_one({"id": "track", "customer_id": "own", "storage_path": "xras/audio/own/a.wav"})

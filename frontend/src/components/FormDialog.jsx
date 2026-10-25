@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { PasswordInput } from "./ui/password-input";
 import { Label } from "./ui/label";
 import { Textarea } from "./ui/textarea";
 import { Switch } from "./ui/switch";
@@ -14,17 +15,23 @@ const EMPTY_FORM = {};
 export function FormDialog({ open, onOpenChange, title, description, fields, initial = EMPTY_FORM, onSubmit, submitLabel = "Kaydet", testid, children }) {
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
+  const [readingFile, setReadingFile] = useState(false);
+  const fileRead = useRef(0);
+  const openRef = useRef(open);
+  openRef.current = open;
   const busyRef = useRef(false);
   const initialRef = useRef(initial);
   initialRef.current = initial;
   useEffect(() => {
+    fileRead.current += 1;
+    setReadingFile(false);
     if (open) setForm(initialRef.current || {});
   }, [open]);
   const set = (k, v, clearFields = [], clearValues = {}) => setForm((f) => ({
     ...f, ...Object.fromEntries(clearFields.map((key) => [key, []])), ...clearValues, [k]: v,
   }));
   const submit = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || readingFile) return;
     busyRef.current = true;
     setBusy(true);
     try {
@@ -85,9 +92,37 @@ export function FormDialog({ open, onOpenChange, title, description, fields, ini
                 <Input
                   type="file"
                   accept={f.accept || "audio/*"}
-                  onChange={(e) => set(f.key, e.target.files?.[0] || null)}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0] || null;
+                    set(f.key, file);
+                    const readId = ++fileRead.current;
+                    setReadingFile(false);
+                    if (!file || !f.onFileSelect) return;
+                    setReadingFile(true);
+                    try {
+                      const detected = await f.onFileSelect(file);
+                      if (readId !== fileRead.current || !openRef.current) return;
+                      setForm((current) => current[f.key] !== file ? current : { ...current,
+                        ...Object.fromEntries(Object.entries(detected).filter(([key]) => current[key] === form[key])),
+                      });
+                    } catch {
+                      if (readId === fileRead.current && openRef.current) toast.error("Dosya bilgileri okunamadı; bilgileri elle girebilirsiniz.");
+                    } finally {
+                      if (readId === fileRead.current && openRef.current) setReadingFile(false);
+                    }
+                  }}
                   data-testid={`${testid}-field-${f.key}`}
                   className="cursor-pointer"
+                />
+              ) : f.type === "password" ? (
+                <PasswordInput
+                  disabled={busy || f.disabled}
+                  value={form[f.key] ?? ""}
+                  onChange={(e) => set(f.key, e.target.value, f.clearFields, f.clearValues)}
+                  placeholder={f.placeholder}
+                  aria-label={f.label}
+                  autoComplete={f.autoComplete || "new-password"}
+                  data-testid={`${testid}-field-${f.key}`}
                 />
               ) : (
                 <Input
@@ -103,9 +138,10 @@ export function FormDialog({ open, onOpenChange, title, description, fields, ini
           ))}
         </div>
         {children}
+        {readingFile && <p role="status" className="text-sm text-slate-500">Dosya bilgileri okunuyor…</p>}
         <DialogFooter>
           <Button disabled={busy} variant="ghost" onClick={() => onOpenChange(false)} data-testid={`${testid}-cancel`}>İptal</Button>
-          <Button disabled={busy} onClick={submit} className="bg-[#C5A059] hover:bg-[#B38F46] text-white" data-testid={`${testid}-submit`}>
+          <Button disabled={busy || readingFile} onClick={submit} className="bg-[#C5A059] hover:bg-[#B38F46] text-white" data-testid={`${testid}-submit`}>
             {submitLabel}
           </Button>
         </DialogFooter>

@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { PasswordInput } from "../components/ui/password-input";
 import { Label } from "../components/ui/label";
 import { toast } from "sonner";
 import { ShieldCheck, Music4, Loader2 } from "lucide-react";
@@ -37,7 +38,7 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0F172A] flex items-center justify-center p-4 relative overflow-hidden">
+    <div className="min-h-screen bg-[#080808] flex items-center justify-center p-4 relative overflow-hidden">
       <div className="absolute inset-0 opacity-40">
         <div className="absolute -top-40 -left-40 w-[500px] h-[500px] rounded-full bg-[#C5A059]/10 blur-3xl" />
         <div className="absolute -bottom-40 -right-40 w-[600px] h-[600px] rounded-full bg-[#1E293B]/60 blur-3xl" />
@@ -113,7 +114,7 @@ export default function Login() {
             </div>
             <div className="space-y-2">
               <Label htmlFor="password">Şifre</Label>
-              <Input
+              <PasswordInput
                 id="password"
                 type="password"
                 value={password}

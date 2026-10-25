@@ -18,6 +18,15 @@ export default function Music() {
   const [q, setQ] = useState("");
   const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
   const [trackDlg, setTrackDlg] = useState(false);
+  const [editTrack, setEditTrack] = useState(null);
+
+  const detectFile = async (file) => {
+    const fallback = { title: file.name.replace(/\.[^.]*$/, "").replace(/_+/g, " ").trim().slice(0, 120) || "İsimsiz parça", artist: "", album: "" };
+    const body = new FormData();
+    body.append("file", file);
+    try { return { ...fallback, ...(await api.post("/tracks/metadata", body)).data }; }
+    catch { toast.message("Otomatik bilgiler okunamadı. Başlığı ve diğer bilgileri elle düzenleyebilirsiniz."); return fallback; }
+  };
 
   const load = useCallback(() => getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e))), []);
   useEffect(() => {
@@ -75,12 +84,13 @@ export default function Music() {
         fd.append("file", form.audio_file);
         fd.append("title", form.title || "");
         fd.append("artist", form.artist || "");
+        fd.append("album", form.album || "");
         fd.append("duration", form.duration || "0:00");
         if (isAdmin) fd.append("customer_id", form.customer_id);
         await api.post("/tracks/upload", fd);
       } else {
         await api.post("/tracks", {
-          title: form.title, artist: form.artist || "", duration: form.duration || "0:00",
+          title: form.title, artist: form.artist || "", album: form.album || "", duration: form.duration || "0:00",
           ...(isAdmin ? { customer_id: form.customer_id } : {}),
         });
       }
@@ -263,12 +273,16 @@ export default function Music() {
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-slate-900 truncate">{t.title}</div>
                   <div className="text-xs text-slate-500 truncate">
-                    {t.artist || "—"} · {t.duration || "0:00"}
+                    {t.artist || "—"}{t.album ? ` · ${t.album}` : ""} · {t.duration || "0:00"}
                     {t.has_file ? ` · ${(t.original_filename || "").slice(0, 30)}` : " · dosya yok"}
                   </div>
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
+                <Button variant="ghost" size="icon" title="Parça bilgilerini düzenle" aria-label={`${t.title} bilgilerini düzenle`}
+                  data-testid={`track-edit-${t.id}`} onClick={() => setEditTrack(t)}>
+                  <Pencil className="w-4 h-4 text-slate-500" />
+                </Button>
                 {t.has_file && <AudioPreviewButton url={`/audio/track/${t.id}`} testid={`track-preview-${t.id}`} />}
                 <ConfirmDelete
                   testid={`track-delete-${t.id}`}
@@ -299,13 +313,22 @@ export default function Music() {
           }] : []),
           { key: "title", label: "Parça Adı" },
           { key: "artist", label: "Sanatçı" },
+          { key: "album", label: "Albüm" },
           { key: "duration", label: "Süre", placeholder: "3:45" },
-          { key: "audio_file", label: "Ses Dosyası (MP3, WAV, M4A — maks 25MB)", type: "file" },
+          { key: "audio_file", label: "Ses Dosyası (MP3, WAV, M4A — maks 25MB)", type: "file", onFileSelect: detectFile },
         ]}
         initial={{}}
         onSubmit={submitTrack}
         testid="track-form-dialog"
       />
+      <FormDialog open={!!editTrack} onOpenChange={(open) => { if (!open) setEditTrack(null); }}
+        title="Parça Bilgilerini Düzenle" initial={editTrack || {}}
+        fields={[{ key: "title", label: "Parça Adı" }, { key: "artist", label: "Sanatçı" }, { key: "album", label: "Albüm" }]}
+        onSubmit={async (form) => {
+          await api.patch(`/tracks/${editTrack.id}`, { title: form.title, artist: form.artist || "", album: form.album || "" });
+          setTracks((await getList("/tracks")).data);
+          toast.success("Parça bilgileri güncellendi");
+        }} testid="track-edit-dialog" />
     </div>
   );
 }

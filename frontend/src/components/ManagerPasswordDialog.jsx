@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, getList } from "../lib/api";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "./ui/dialog";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
+import { PasswordInput } from "./ui/password-input";
 import { Label } from "./ui/label";
 import { errMsg } from "./FormDialog";
 import { toast } from "sonner";
@@ -82,12 +82,12 @@ export default function ManagerPasswordDialog({ customer, onClose }) {
             </div>
             <div className="space-y-2">
               <Label htmlFor="manager-new-password">Yeni şifre</Label>
-              <Input id="manager-new-password" type="password" autoComplete="new-password" disabled={busy}
+              <PasswordInput id="manager-new-password" type="password" autoComplete="new-password" disabled={busy}
                 value={password} onChange={(event) => setPassword(event.target.value)} data-testid="manager-new-password" />
             </div>
             <div className="space-y-2">
               <Label htmlFor="manager-confirm-password">Yeni şifre (tekrar)</Label>
-              <Input id="manager-confirm-password" type="password" autoComplete="new-password" disabled={busy}
+              <PasswordInput id="manager-confirm-password" type="password" autoComplete="new-password" disabled={busy}
                 value={confirmation} onChange={(event) => setConfirmation(event.target.value)} data-testid="manager-confirm-password" />
             </div>
             {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}

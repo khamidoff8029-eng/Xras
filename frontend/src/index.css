@@ -112,3 +112,58 @@ h1, h2, h3, h4, .font-display {
   opacity: 0.3;
   animation: gold-pulse 1.8s infinite;
 }
+
+/* XRAS pilot shell. Card and dialog surfaces retain their light theme. */
+.xras-shell { background: #080808; }
+.xras-sidebar-inner { background: #101010; width: 100%; overflow: hidden; }
+.xras-sidebar { width: 80px; transition: width 180ms ease; border-right: 1px solid #29251d; }
+.xras-sidebar .xras-nav-copy { display: none; }
+.xras-sidebar:hover, .xras-sidebar:focus-within, .is-pinned .xras-sidebar { width: 288px; }
+.xras-sidebar:hover .xras-nav-copy, .xras-sidebar:focus-within .xras-nav-copy, .is-pinned .xras-sidebar .xras-nav-copy { display: block; }
+.xras-brand > div:first-child { flex-shrink: 0; }
+.xras-pin { margin: 12px; min-height: 40px; justify-content: flex-start; gap: 12px; }
+.xras-sidebar nav a { white-space: nowrap; }
+.xras-workspace { transition: padding-left 180ms ease; }
+.xras-main h1 { color: #fff; }
+.xras-main h1 + p { color: #a8a8a8; }
+.xras-main [data-slot="card"], .xras-main .bg-white { background-color: #fff; color: #0f172a; }
+.xras-shell :focus-visible { outline: 2px solid #c5a059; outline-offset: 3px; }
+.xras-mobile-sidebar > button { color: white; }
+@media (min-width: 1024px) { .xras-workspace { padding-left: 80px; } .is-pinned .xras-workspace { padding-left: 288px; } }
+@media (prefers-reduced-motion: reduce) { .xras-sidebar, .xras-workspace { transition: none; } }
+
+/* Expanded navigation reserves content space, including temporary hover/focus. */
+@media (min-width: 1024px) {
+  .xras-shell:has(.xras-sidebar:hover) .xras-workspace,
+  .xras-shell:has(.xras-sidebar:focus-within) .xras-workspace { padding-left: 288px; }
+}
+
+/* Reference dashboard: compact four metrics, device table and right-hand stack. */
+.xras-dashboard { color: #0f172a; }
+.reference-metric { min-height: 116px; border: 1px solid #e5e7eb; }
+.metric-icon { width: 44px; height: 44px; flex-shrink: 0; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.metric-green { color: #26992d; background: #e5f7d4; box-shadow: inset 0 0 14px #bde8a0; }
+.metric-purple { color: #7420ce; background: #ebd8ff; box-shadow: inset 0 0 14px #d7b2fa; }
+.metric-gold { color: #b57b00; background: #fff0c1; box-shadow: inset 0 0 14px #ffe095; }
+.metric-red { color: #d22b3d; background: #ffdbdf; box-shadow: inset 0 0 14px #ffb7c0; }
+.metric-blue { color: #2877ce; background: #d7eaff; }
+.reference-filter { height: 36px; border: 1px solid #e5e7eb; border-radius: 9px; background: white; padding: 0 9px; font-size: 11px; color: #334155; max-width: 160px; }
+input.reference-filter { padding-left: 28px; }
+.reference-device-table td { border-bottom: 1px solid #f1f2f5; padding: 13px 10px; }
+.reference-page { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid #eee; border-radius: 8px; }
+.reference-quick-action { display: flex; align-items: center; gap: 7px; padding: 8px; border: 1px solid #ececec; border-radius: 10px; }
+.reference-quick-action:hover { border-color: #c5a059; }
+.reference-quick-action .metric-icon { width: 32px; height: 32px; border-radius: 8px; }
+.reference-player { display: grid; grid-template-columns: 112px minmax(0,1fr); column-gap: 14px; text-align: left; }
+.reference-player > * { min-width: 0; }
+.reference-player .reference-artwork { grid-column: 1; grid-row: 1 / span 6; width: 112px; height: 112px; border-radius: 9px; margin: 0; gap: 4px; }
+.reference-player [data-testid="playing-title"] { grid-column: 2; grid-row: 1; margin: 0; font-size: 16px; line-height: 1.3; }
+.reference-player [data-testid="playing-artist"] { grid-column: 2; grid-row: 2; margin-top: 3px; font-size: 11px; }
+.reference-player-playlist { grid-column: 2; grid-row: 3; margin-top: 4px; font-size: 9px; }
+.reference-timeline { grid-column: 2; grid-row: 4; margin-top: 8px; }
+.reference-times { grid-column: 2; grid-row: 5; margin-top: 4px; font-size: 10px; }
+.reference-position-note { grid-column: 2; grid-row: 6; font-size: 9px; line-height: 1.2; }
+.reference-player > :not(.reference-artwork):not([data-testid="playing-title"]):not([data-testid="playing-artist"]):not(.reference-player-playlist):not(.reference-timeline):not(.reference-times):not(.reference-position-note):not(.sr-only) { grid-column: 1 / -1; }
+.reference-player-controls { padding-top: 8px; }
+.reference-player [data-testid="playing-command"]:empty { display: none; }
+.xras-sidebar-inner nav a[aria-current="page"] { background: #c5a05919; border-color: #e6c657; color: #e6c657; }

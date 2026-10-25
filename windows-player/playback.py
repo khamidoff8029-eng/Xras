@@ -34,10 +34,21 @@ class PlaybackStop(threading.Event):
         self.backend_revision = None
         self.track_id = None
         self.track_title = None
+        self.track_artist = None
+        self.next_track_title = None
+        self.next_track_id = None
+        self.active_playlist_name = None
+        self.navigation = None
+        self.navigation_waiting = False
+        self.navigation_result = None
         self.last_error = None
 
     def set_track(self, track):
         with self.audio_lock:
+            if self.navigation_waiting:
+                self.navigation_result = "applied"
+                self.navigation_waiting = False
+            self.track_artist = str(track.get("artist") or "")[:120]
             value = track.get("id")
             self.track_id = value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) else None
             self.track_title = str(track.get("title") or "İsimsiz parça")[:120]
@@ -52,7 +63,11 @@ class PlaybackStop(threading.Event):
             elif self.announcement_engine and not self.emergency_engine and audible(self.announcement_engine): source = "announcement"
             elif self.engine and self.active_audio and audible(self.engine): source = "music"
             volume = self.current_volume()
-            return {"playback_state": "playing" if source and not self.paused else ("stopped" if self.is_set() else "idle"),
+            return {"playback_state": "playing" if source and (not self.paused or source == "emergency") else ("stopped" if self.is_set() else "paused" if self.paused else "idle"),
+                "music_control_version": 1,
+                "current_track_artist": self.track_artist, "next_track_title": self.next_track_title,
+                "next_track_id": self.next_track_id,
+                "active_playlist_name": self.active_playlist_name,
                 "audio_source": source, "current_track_id": self.track_id if self.active_audio else None,
                 "current_track_title": self.track_title if self.active_audio else None,
                 "reported_volume": volume, "music_volume": self.output_volume(volume) if volume is not None else None,
@@ -175,6 +190,11 @@ class PlaybackStop(threading.Event):
         with self.audio_lock:
             self.active_audio = False
             engine.close()
+            # Consume under the same lock that closes this track. A command
+            # accepted at EOF must never leak into the following track.
+            navigation, self.navigation = self.navigation, None
+            if navigation: self.navigation_waiting = True
+            return navigation
 
     def set(self):
         super().set()
@@ -348,8 +368,19 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                                 or (last_playlist.get("playlist") or {}).get("id") != config.get("current_playlist_id")):
                             raise
                         playlist = last_playlist
-                    tracks = playlist["tracks"] if playlist.get("playlist") else []
-                    for track in tracks:
+                    tracks = [t for t in playlist["tracks"] if isinstance(t, dict) and t.get("has_file") and t.get("stream_url")] if playlist.get("playlist") else []
+                    if isinstance(stop, PlaybackStop):
+                        stop.active_playlist_name = str((playlist.get("playlist") or {}).get("name") or "")[:120]
+                        if not tracks:
+                            stop.next_track_title = None
+                            stop.next_track_id = None
+                    index = 0
+                    while index < len(tracks):
+                        track = tracks[index]
+                        index += 1
+                        if isinstance(stop, PlaybackStop):
+                            stop.next_track_title = str(tracks[index % len(tracks)].get("title") or "")[:120]
+                            stop.next_track_id = tracks[index % len(tracks)].get("id")
                         if stop.is_set():
                             break
                         if not isinstance(track, dict) or not track.get("has_file") or not track.get("stream_url"):
@@ -391,6 +422,11 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                             emit("music", "Çalıyor: " + str(track.get("title") or track["id"]))
                             checked = time.monotonic()
                             while not stop.is_set() and engine.playing():
+                                if isinstance(stop, PlaybackStop):
+                                    with stop.audio_lock:
+                                        navigation = stop.navigation
+                                    if navigation:
+                                        break
                                 if lease_clock() >= verified_until:
                                     raise PlayerError("Yayın yetkisi ağ kesintisinde yenilenemedi; yeniden bağlanma bekleniyor.")
                                 if isinstance(stop, PlaybackStop):
@@ -434,7 +470,8 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                         finally:
                             try:
                                 if isinstance(stop, PlaybackStop):
-                                    stop.end_audio(engine)
+                                    navigation = stop.end_audio(engine)
+                                    if navigation == "previous": index = (index - 2) % len(tracks)
                                 else:
                                     engine.close()
                             except Exception:

@@ -104,7 +104,7 @@ class SessionTests(unittest.TestCase):
         client.config.assert_called_once()
         save.assert_called_once_with(client)
         self.assertEqual(client.heartbeat.call_count, 2)
-        self.assertEqual([call.args for call in stop.wait.call_args_list], [(30,), (30,)])
+        self.assertEqual([call.args for call in stop.wait.call_args_list], [(5,), (5,)])
         self.assertEqual([event[0] for event in events], ["config", "online", "online", "stopped"])
 
     def test_invalid_key_never_saved_or_heartbeated(self):

@@ -58,7 +58,7 @@ def validate_config(env):
 class UploadRoute(APIRoute):
     def get_route_handler(self):
         handler = super().get_route_handler()
-        upload = self.path == "/api/tracks/upload" or (self.path.startswith("/api/announcements/") and self.path.endswith("/audio"))
+        upload = self.path in ("/api/tracks/upload", "/api/tracks/metadata") or (self.path.startswith("/api/announcements/") and self.path.endswith("/audio"))
         if not upload:
             return handler
 

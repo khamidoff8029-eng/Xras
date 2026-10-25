@@ -10,6 +10,7 @@ import uuid
 import secrets
 import requests
 import pytest
+from urllib.parse import urlsplit
 
 BASE_URL = os.environ.get("XRAS_TEST_BACKEND_URL", "").rstrip("/")
 API = f"{BASE_URL}/api"
@@ -25,10 +26,28 @@ def _test_credentials(prefix):
 ADMIN = _test_credentials('XRAS_TEST_ADMIN')
 MGR_KAHVE = _test_credentials('XRAS_TEST_MANAGER_KAHVE')
 MGR_MAVI = _test_credentials('XRAS_TEST_MANAGER_MAVI')
+_mongo = urlsplit(os.environ.get('XRAS_TEST_MONGO_URL', ''))
+OWNED_LOCAL = (_mongo.scheme == 'mongodb' and _mongo.hostname == '127.0.0.1'
+               and not _mongo.username and not _mongo.password and ',' not in _mongo.netloc)
 pytestmark = pytest.mark.skipif(
-    not BASE_URL or not all(c['email'] and c['password'] for c in (ADMIN, MGR_KAHVE, MGR_MAVI)),
+    not OWNED_LOCAL and (not BASE_URL or not all(c['email'] and c['password'] for c in (ADMIN, MGR_KAHVE, MGR_MAVI))),
     reason='Requires an explicitly provisioned isolated test URL and test accounts',
 )
+
+
+@pytest.fixture(scope='class', autouse=True)
+def isolated_contract_backend():
+    global API, ADMIN, MGR_KAHVE, MGR_MAVI
+    if not OWNED_LOCAL:
+        yield
+        return
+    from tests.http_contract_support import contract_backend
+    with contract_backend() as (origin, credentials):
+        API = origin + '/api'
+        ADMIN = credentials['ADMIN']
+        MGR_KAHVE = credentials['MANAGER_KAHVE']
+        MGR_MAVI = credentials['MANAGER_MAVI']
+        yield
 
 
 def _login(creds):
@@ -41,17 +60,28 @@ def _h(tok):
     return {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
 
 
-@pytest.fixture(scope="session")
+def _activate_device(token, device_id, **extra):
+    # Managers must assign a device to an active branch before activation.
+    branch = requests.post(f"{API}/branches", headers=_h(token),
+                           json={"name": "Synthetic activation branch"}, timeout=10)
+    assert branch.status_code == 201
+    response = requests.patch(f"{API}/devices/{device_id}", headers=_h(token),
+        json={"branch_id": branch.json()["id"], "activated": True, **extra}, timeout=10)
+    assert response.status_code == 200
+    return response
+
+
+@pytest.fixture(scope="class")
 def admin_token():
     return _login(ADMIN)
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="class")
 def kahve_token():
     return _login(MGR_KAHVE)
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="class")
 def mavi_token():
     return _login(MGR_MAVI)
 
@@ -90,6 +120,43 @@ class TestAuth:
 
 
 # ---------- tenant isolation ----------
+
+class TestSessionRevocation:
+    pytestmark = pytest.mark.skipif(not OWNED_LOCAL, reason="Synthetic owned backend only")
+    def test_password_reset_rejects_old_api_and_audio_tokens(self, admin_token, kahve_token):
+        new_password = secrets.token_urlsafe(24)
+        response = requests.patch(f"{API}/users/u_ahmet", headers=_h(admin_token),
+                                  json={"password": new_password}, timeout=10)
+        assert response.status_code == 200
+        assert requests.get(f"{API}/auth/me", headers=_h(kahve_token), timeout=10).status_code == 401
+        assert requests.get(f"{API}/audio/track/t1", headers=_h(kahve_token), timeout=10).status_code == 401
+        refreshed = _login({"email": MGR_KAHVE["email"], "password": new_password})
+        assert requests.get(f"{API}/auth/me", headers=_h(refreshed), timeout=10).status_code == 200
+
+    def test_admin_self_reset_revokes_own_session(self, admin_token):
+        new_password = secrets.token_urlsafe(24)
+        response = requests.patch(f"{API}/users/admin", headers=_h(admin_token),
+                                  json={"password": new_password}, timeout=10)
+        assert response.status_code == 200
+        assert requests.get(f"{API}/auth/me", headers=_h(admin_token), timeout=10).status_code == 401
+        refreshed = _login({"email": ADMIN["email"], "password": new_password})
+        assert requests.get(f"{API}/auth/me", headers=_h(refreshed), timeout=10).status_code == 200
+
+
+class TestSigningKeyRotation:
+    pytestmark = pytest.mark.skipif(not OWNED_LOCAL, reason="Synthetic owned backend only")
+
+    def test_synthetic_jwt_rotation_revokes_tokens_and_preserves_device_auth(self, admin_token, monkeypatch):
+        branch = requests.post(f"{API}/branches", headers=_h(admin_token),
+            json={"name": "Rotation test", "customer_id": "c_kahve"}, timeout=10).json()
+        device = requests.post(f"{API}/devices", headers=_h(admin_token), json={"name": "Rotation test",
+            "customer_id": "c_kahve", "branch_id": branch["id"], "activated": True}, timeout=10).json()
+        monkeypatch.setenv('JWT_SECRET', secrets.token_urlsafe(48))
+        assert requests.get(f"{API}/auth/me", headers=_h(admin_token), timeout=10).status_code == 401
+        refreshed = _login(ADMIN)
+        assert requests.get(f"{API}/auth/me", headers=_h(refreshed), timeout=10).status_code == 200
+        assert requests.get(f"{API}/player/config", headers={"X-Device-Key": device["api_key"]}, timeout=10).status_code == 200
+
 
 class TestTenantIsolation:
     def test_kahve_branches_only(self, kahve_token):
@@ -170,7 +237,7 @@ class TestCustomers:
         c = [x for x in rows if x["id"] == "c_kahve"][0]
         assert "branch_count" in c and "device_count" in c
         assert c["branch_count"] == 3
-        assert c["manager_email"] == "ahmet@kahvedunyasi.com"
+        assert c["manager_email"] == MGR_KAHVE["email"]
 
     def test_customer_crud(self, admin_token):
         payload = {"name": "TEST_Cust", "contact_email": "t@t.com"}
@@ -242,10 +309,10 @@ class TestDevices:
         # invalid volume
         rv = requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
                             json={"volume": 200}, timeout=10)
-        assert rv.status_code == 400
+        assert rv.status_code == 422
         rv2 = requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
                              json={"volume": -1}, timeout=10)
-        assert rv2.status_code == 400
+        assert rv2.status_code == 422
         # rotate-key
         rk = requests.post(f"{API}/devices/{did}/rotate-key", headers=_h(kahve_token), timeout=10)
         assert rk.status_code == 200
@@ -365,8 +432,7 @@ class TestPlayerAPI:
                           json={"ip": "1.2.3.4", "version": "1.0"}, timeout=10)
         assert rh.status_code == 403
         # activate
-        ra = requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
-                           json={"activated": True, "current_playlist_id": "p_acoustic"}, timeout=10)
+        ra = _activate_device(kahve_token, did, current_playlist_id="p_acoustic")
         assert ra.status_code == 200
         # heartbeat ok
         rh2 = requests.post(f"{API}/player/heartbeat",
@@ -496,9 +562,9 @@ class TestAudioStreamingAuth:
             # xras admin -> 200
             r_adm = requests.get(f"{API}/audio/track/{tid}", headers=_h(admin_token), timeout=30)
             assert r_adm.status_code == 200
-            # query-param auth -> 200
+            # Query-string credentials are rejected; use the Authorization header.
             r_qp = requests.get(f"{API}/audio/track/{tid}?auth={kahve_token}", timeout=30)
-            assert r_qp.status_code == 200
+            assert r_qp.status_code == 401
         finally:
             requests.delete(f"{API}/tracks/{tid}", headers=_h(kahve_token), timeout=10)
 
@@ -526,8 +592,7 @@ class TestDeviceAudioKey:
         d = requests.post(f"{API}/devices", headers=_h(kahve_token),
                           json={"name": "TEST_audio_dev"}, timeout=10).json()
         did = d["id"]; kkey = d["api_key"]
-        requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
-                       json={"activated": True}, timeout=10)
+        _activate_device(kahve_token, did)
         # non-activated device -> upload mavi device (activated=False by default)
         m = requests.post(f"{API}/devices", headers=_h(mavi_token),
                           json={"name": "TEST_mavi_dev"}, timeout=10).json()
@@ -540,8 +605,7 @@ class TestDeviceAudioKey:
             r_na = requests.get(f"{API}/audio/track/{tid}", headers={"X-Device-Key": mkey}, timeout=15)
             assert r_na.status_code == 401
             # activate mavi device, then cross tenant -> 404
-            requests.patch(f"{API}/devices/{m['id']}", headers=_h(mavi_token),
-                           json={"activated": True}, timeout=10)
+            _activate_device(mavi_token, m['id'])
             r_ct = requests.get(f"{API}/audio/track/{tid}", headers={"X-Device-Key": mkey}, timeout=15)
             assert r_ct.status_code == 404
         finally:
@@ -602,8 +666,7 @@ class TestPlayerStreamUrls:
         d = requests.post(f"{API}/devices", headers=_h(kahve_token),
                           json={"name": "TEST_stream_dev"}, timeout=10).json()
         did = d["id"]; key = d["api_key"]
-        requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
-                       json={"activated": True, "current_playlist_id": pid}, timeout=10)
+        _activate_device(kahve_token, did, current_playlist_id=pid)
         # announcement with audio + schedule
         ann = requests.post(f"{API}/announcements", headers=_h(kahve_token),
                             json={"name": "TEST_pann"}, timeout=10).json()
@@ -644,8 +707,7 @@ class TestDeviceOfflineDetection:
         d = requests.post(f"{API}/devices", headers=_h(kahve_token),
                           json={"name": "TEST_offline_dev"}, timeout=10).json()
         did = d["id"]; key = d["api_key"]
-        requests.patch(f"{API}/devices/{did}", headers=_h(kahve_token),
-                       json={"activated": True}, timeout=10)
+        _activate_device(kahve_token, did)
         try:
             # heartbeat -> online
             rh = requests.post(f"{API}/player/heartbeat",

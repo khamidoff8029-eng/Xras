@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { PasswordInput } from "../components/ui/password-input";
 import { Label } from "../components/ui/label";
 import { Switch } from "../components/ui/switch";
 import { Separator } from "../components/ui/separator";
@@ -119,16 +120,16 @@ export default function Settings() {
             <div className="space-y-4">
               <div className="space-y-2">
                 <Label>Mevcut Şifre</Label>
-                <Input disabled type="password" placeholder="••••••••" />
+                <PasswordInput disabled aria-label="Mevcut Şifre" placeholder="••••••••" />
               </div>
               <div className="grid sm:grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>Yeni Şifre</Label>
-                  <Input disabled type="password" placeholder="••••••••" />
+                  <PasswordInput disabled aria-label="Yeni Şifre" autoComplete="new-password" placeholder="••••••••" />
                 </div>
                 <div className="space-y-2">
                   <Label>Şifreyi Onayla</Label>
-                  <Input disabled type="password" placeholder="••••••••" />
+                  <PasswordInput disabled aria-label="Şifreyi Onayla" autoComplete="new-password" placeholder="••••••••" />
                 </div>
               </div>
               <div className="text-xs text-slate-500 bg-slate-50 p-3 rounded-lg border border-slate-200">

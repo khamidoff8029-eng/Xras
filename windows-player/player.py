@@ -13,6 +13,7 @@ import socket
 import hashlib
 import uuid
 import threading
+from time import monotonic
 import sys
 import tkinter as tk
 from tkinter import messagebox
@@ -25,7 +26,7 @@ from ui import PlayerView
 from compatibility import secure_tls_context, tls_error_message, validate_runtime
 from release import VERSION, TEST_BUILD
 
-HEARTBEAT_SECONDS = 30
+HEARTBEAT_SECONDS = 5
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -61,6 +62,8 @@ class Client:
         self.playback_stop = None
         self.journal = None
         self.live_deliveries = set()
+        self.music_ack = None
+        self.music_deadline = 0
 
     def report_playback(self, state, track_id=None, volume=None, error=None):
         # Only enums/IDs/numbers leave the process; never exception text or paths.
@@ -154,7 +157,56 @@ class Client:
         result = self.request("/player/heartbeat", {"ip": ip, "version": VERSION, **telemetry})
         if result.get("ok") is not True or not isinstance(result.get("server_time"), str):
             raise PlayerError("Heartbeat yanıtı geçersiz.")
+        if self.playback_stop:
+            with self.playback_stop.audio_lock:
+                for track in result.get("track_metadata", []):
+                    if not isinstance(track, dict): continue
+                    if track.get("id") == self.playback_stop.track_id:
+                        self.playback_stop.track_title = str(track.get("title") or "")[:120]
+                        self.playback_stop.track_artist = str(track.get("artist") or "")[:120]
+                    if track.get("id") == self.playback_stop.next_track_id:
+                        self.playback_stop.next_track_title = str(track.get("title") or "")[:120]
+            self.poll_music_command()
         return result
+
+    def poll_music_command(self):
+        if self.music_ack:
+            cid, status = self.music_ack
+            if status is None:
+                status = self.playback_stop.navigation_result
+                if status is None:
+                    if monotonic() < self.music_deadline: return
+                    status = "failed"
+                    with self.playback_stop.audio_lock:
+                        self.playback_stop.navigation = None
+                        self.playback_stop.navigation_waiting = False
+            self.request("/player/music-command/" + cid + "/ack", {"status": status})
+            self.music_ack = None
+            self.playback_stop.navigation_result = None
+        command = self.request("/player/music-command").get("command")
+        if not command: return
+        status = "failed"
+        stop = self.playback_stop
+        try:
+            with stop.audio_lock:
+                action = command["action"]
+                if stop.is_set(): raise PlayerError("Player stopped")
+                if action in ("play", "pause"):
+                    if stop.paused != (action == "pause"): stop.toggle_pause()
+                elif action in ("next", "previous"):
+                    if not stop.active_audio or stop.navigation: raise PlayerError("Music unavailable")
+                    stop.navigation = action
+                    self.music_deadline = monotonic() + 60
+                    self.music_ack = (command["id"], None)
+                    return
+                elif action == "volume": stop.set_local_volume(command["volume"])
+                else: raise PlayerError("Unknown command")
+                status = "applied"
+        except Exception:
+            pass
+        self.music_ack = (command["id"], status)
+        self.request("/player/music-command/" + command["id"] + "/ack", {"status": status})
+        self.music_ack = None
 
     def playlist(self):
         result = self.request("/player/playlist")

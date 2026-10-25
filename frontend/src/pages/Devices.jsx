@@ -1,3 +1,5 @@
+import MusicControl from "../components/MusicControl";
+import { usePolling } from "../hooks/usePolling";
 import { useEffect, useState } from "react";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -16,7 +18,7 @@ const textValue = (value) => typeof value === "string" ? value : "";
 const fmtSeen = (iso) => (typeof iso === "string" && Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" }) : "—");
 
 export default function Devices() {
-  const { isAdmin, customerId } = useAuth();
+  const { isAdmin, customerId, token } = useAuth();
   const [customers, setCustomers] = useState([]);
   const [devices, setDevices] = useState([]);
   const [branches, setBranches] = useState([]);
@@ -27,18 +29,14 @@ export default function Devices() {
   const [newKey, setNewKey] = useState(null);
   const [emergencyDlg, setEmergencyDlg] = useState({ open: false, data: {} });
 
-  const load = () => getList("/devices").then((r) => setDevices(r.data)).catch((e) => toast.error(errMsg(e)));
+  const live = usePolling(async (signal) => (await getList("/devices", { signal })).data, token, 10000);
+  const load = live.refresh;
+  useEffect(() => { if (live.data) setDevices(live.data); }, [live.data]);
   useEffect(() => {
-    load();
     getList("/branches").then((r) => setBranches(r.data)).catch((e) => toast.error(errMsg(e)));
     getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e)));
     if (isAdmin) getList("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
   }, [isAdmin]);
-  useEffect(() => {
-    const timer = setInterval(() => getList("/devices").then((r) => setDevices(r.data)).catch(() => {}), 10000);
-    return () => clearInterval(timer);
-  }, []);
-
   const openEmergency = async (device) => {
     try {
       const response = await api.get(`/devices/${device.id}/emergency`);
@@ -138,6 +136,7 @@ export default function Devices() {
 
   return (
     <div className="space-y-6">
+      {live.error && <p role="alert" className="text-sm text-rose-700">{live.error}</p>}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Windows Oyuncuları</h1>
@@ -275,6 +274,7 @@ export default function Devices() {
                   <TableCell className="font-mono text-xs text-slate-600">{textValue(d.version) ? `v${d.version}` : "—"}</TableCell>
                   <TableCell className="text-xs text-slate-500">{fmtSeen(d.last_seen)}</TableCell>
                   <TableCell className="text-right">
+                    <MusicControl device={d} refresh={load} />
                     <div className="inline-flex items-center gap-0.5">
                       <Button variant="ghost" size="sm" data-testid={`device-emergency-${d.id}`} onClick={() => openEmergency(d)}>Acil haklar</Button>
                       <Button variant="ghost" size="icon" title="Anahtar Yenile" data-testid={`device-rotate-key-${d.id}`} onClick={() => rotateKey(d)}>

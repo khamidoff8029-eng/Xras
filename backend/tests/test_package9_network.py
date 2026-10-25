@@ -145,6 +145,12 @@ class NetworkAcceptance(unittest.IsolatedAsyncioTestCase):
 
     def panel_scenario(self, directory):
         """Origin rewrite proxies actual API responses; does not prove HTTPS/CORS."""
+        backend_origin = json.loads((directory / "build-meta.json").read_text(encoding="utf-8"))["backendOrigin"]
+        parsed_origin = urlsplit(backend_origin)
+        if (parsed_origin.scheme != "https" or not parsed_origin.hostname
+                or not parsed_origin.hostname.endswith(".invalid") or parsed_origin.username or parsed_origin.password
+                or parsed_origin.query or parsed_origin.fragment or parsed_origin.path):
+            raise ValueError("Panel acceptance requires a synthetic .invalid backend build")
         from playwright.sync_api import sync_playwright, expect
         class StaticHandler(SimpleHTTPRequestHandler):
             def __init__(self, *args, **kwargs): super().__init__(*args, directory=str(directory), **kwargs)
@@ -162,13 +168,13 @@ class NetworkAcceptance(unittest.IsolatedAsyncioTestCase):
                     page = browser.new_page()
                     def proxy(route):
                         request = route.request
-                        if request.url.startswith("https://backend.example.invalid/api/"):
+                        if request.url.startswith(backend_origin + "/api/"):
                             if request.method == "OPTIONS":
                                 route.fulfill(status=204, headers={"Access-Control-Allow-Origin": origin,
                                     "Access-Control-Allow-Headers": "Authorization,Content-Type",
                                     "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE"})
                             else:
-                                response = route.fetch(url=self.origin + request.url.split("backend.example.invalid", 1)[1], max_redirects=0)
+                                response = route.fetch(url=self.origin + request.url[len(backend_origin):], max_redirects=0)
                                 route.fulfill(response=response, headers={**response.headers, "Access-Control-Allow-Origin": origin})
                         elif request.url.startswith(origin): route.continue_()
                         else: route.abort()

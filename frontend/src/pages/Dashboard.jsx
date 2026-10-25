@@ -1,223 +1,95 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { usePolling } from "../hooks/usePolling";
+import NowPlaying from "../components/NowPlaying";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
-import { Card } from "../components/ui/card";
-import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
-import {
-  Users,
-  Building2,
-  Wifi,
-  WifiOff,
-  ListMusic,
-  Megaphone,
-  ArrowUpRight,
-  Activity,
-  Volume2,
-} from "lucide-react";
-import { Link } from "react-router-dom";
-import { toast } from "sonner";
-import { errMsg } from "../components/FormDialog";
+import { Link, useOutletContext } from "react-router-dom";
+import { MonitorSpeaker, Music2, Megaphone, WifiOff, CalendarDays, Building2, Search, ChevronLeft, ChevronRight } from "lucide-react";
 
-const METRIC_CONFIG = [
-  { key: "total_customers", label: "Toplam Müşteri", icon: Users, tone: "navy", testid: "metric-total-customers", adminOnly: true },
-  { key: "total_branches", label: "Toplam Şube", icon: Building2, tone: "navy", testid: "metric-total-branches" },
-  { key: "online_devices", label: "Çevrimiçi Cihazlar", icon: Wifi, tone: "green", testid: "metric-online-devices" },
-  { key: "offline_devices", label: "Çevrimdışı Cihazlar", icon: WifiOff, tone: "red", testid: "metric-offline-devices" },
-  { key: "active_playlists", label: "Aktif Çalma Listeleri", icon: ListMusic, tone: "gold", testid: "metric-active-playlists" },
-  { key: "scheduled_announcements", label: "Planlanmış Anonslar", icon: Megaphone, tone: "gold", testid: "metric-scheduled-announcements" },
-];
-
-function toneClasses(tone) {
-  switch (tone) {
-    case "green":
-      return { icon: "bg-emerald-50 text-emerald-700", bar: "bg-emerald-500" };
-    case "red":
-      return { icon: "bg-rose-50 text-rose-700", bar: "bg-rose-500" };
-    case "gold":
-      return { icon: "bg-[#C5A059]/10 text-[#8b6f2f]", bar: "bg-[#C5A059]" };
-    default:
-      return { icon: "bg-slate-100 text-slate-700", bar: "bg-slate-900" };
-  }
+function lastSeen(value) {
+  const age = (Date.now() - Date.parse(value)) / 60000;
+  if (!Number.isFinite(age)) return "Bildirilmedi";
+  if (age < 1) return "Az önce";
+  return age < 60 ? `${Math.floor(age)} dk önce` : `${Math.floor(age / 60)} saat önce`;
 }
 
 export default function Dashboard() {
-  const { customerId, isAdmin, user } = useAuth();
-  const [summary, setSummary] = useState(null);
-  const [devices, setDevices] = useState([]);
-  const [schedules, setSchedules] = useState([]);
-
-  useEffect(() => {
+  const { customerId, isAdmin, user, token } = useAuth();
+  const { dashboardSearch = "" } = useOutletContext() || {};
+  const [selectedId, setSelectedId] = useState("");
+  const [branch, setBranch] = useState("");
+  const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const poll = usePolling(async signal => {
+    if (!isAdmin && !customerId) return { summary: {}, devices: [] };
     const params = customerId ? { customer_id: customerId } : {};
-    Promise.all([
-      api.get("/dashboard/summary", { params }),
-      getList("/devices", { params }),
-      getList("/schedules", { params }),
-    ]).then(([s, d, sc]) => {
-      setSummary(s.data);
-      setDevices(d.data);
-      setSchedules(sc.data);
-    }).catch((e) => toast.error(errMsg(e)));
-  }, [customerId]);
-
-  const metrics = METRIC_CONFIG.filter((m) => !m.adminOnly || isAdmin);
-
-  return (
-    <div className="space-y-8">
-      {/* Hero header */}
-      <div className="relative bg-[#0F172A] rounded-2xl p-6 sm:p-8 overflow-hidden text-white">
-        <div className="absolute right-0 top-0 w-72 h-72 rounded-full bg-[#C5A059]/10 blur-3xl" />
-        <div className="grain-overlay" />
-        <div className="relative flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
-          <div>
-            <div className="text-[11px] uppercase tracking-[0.25em] text-[#C5A059] mb-2">Genel Bakış</div>
-            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight">
-              Hoş geldin, <span className="text-[#C5A059]">{user?.name?.split(" ")[0]}</span>
-            </h1>
-            <p className="text-slate-300 mt-2 text-sm sm:text-base max-w-xl">
-              {isAdmin
-                ? "Tüm müşteriler, şubeler ve cihaz filon canlı görünümde."
-                : "İşletmeniz için tüm şubeler ve Windows Player cihazları anlık durum takibinde."}
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 border border-white/10">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 gold-pulse" />
-              <span className="text-xs font-mono uppercase tracking-widest text-slate-200">Sistem Aktif</span>
-            </div>
-            <Button asChild className="bg-[#C5A059] hover:bg-[#B38F46] text-white" data-testid="hero-manage-devices-btn">
-              <Link to="/cihazlar">
-                Cihazları Yönet <ArrowUpRight className="w-4 h-4 ml-1" />
-              </Link>
-            </Button>
+    const [summary, devices] = await Promise.all([
+      api.get("/dashboard/summary", { params, signal }), getList("/devices", { params, signal }),
+    ]);
+    return { summary: summary.data, devices: devices.data };
+  }, JSON.stringify([user?.id, customerId, isAdmin, token]), 10000);
+  const summary = poll.data?.summary;
+  const devices = (poll.data?.devices || []).filter(d => isAdmin || (customerId && d.customer_id === customerId));
+  const selected = devices.find(d => d.id === selectedId) || devices[0];
+  const branches = [...new Map(devices.filter(d => d.branch_id).map(d => [d.branch_id, d.branch_name || "Şube adı bildirilmedi"])).entries()];
+  const query = [dashboardSearch, search].filter(Boolean);
+  const filtered = devices.filter(d => (!branch || d.branch_id === branch) && (!status || d.status === status) && query.every(term => [d.name, d.branch_name, d.current_track_title].some(v => v?.toLocaleLowerCase("tr").includes(term.toLocaleLowerCase("tr")))));
+  const pages = Math.max(1, Math.ceil(filtered.length / 8));
+  const currentPage = Math.min(page, pages - 1);
+  const metrics = [
+    { label: "Aktif Cihazlar", value: summary?.online_devices ?? "—", Icon: MonitorSpeaker, tone: "green", id: "metric-online-devices", detail: "Çevrimiçi cihazlar" },
+    { label: "Şu Anda Çalan", value: selected?.current_track_title || "Parça bildirilmedi", Icon: Music2, tone: "purple", id: "metric-now-playing", detail: selected?.active_playlist_name || "Seçili cihazın son bildirimi" },
+    { label: "Planlanan Anonslar", value: summary?.scheduled_announcements ?? "—", Icon: Megaphone, tone: "gold", id: "metric-scheduled-announcements", detail: "Planlanmış anons sayısı" },
+    { label: "Çevrimdışı Cihazlar", value: summary?.offline_devices ?? "—", Icon: WifiOff, tone: "red", id: "metric-offline-devices", detail: "Bağlantısı olmayan cihazlar" },
+  ];
+  const changeFilter = (setter, value) => { setter(value); setPage(0); };
+  return <div className="xras-dashboard space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><h1 className="font-display text-2xl font-bold">Merhaba {user?.name?.split(" ")[0]},</h1><p className="text-sm text-neutral-400 mt-1">Şubelerinizin müzik ve cihaz durumunu tek yerden takip edin.</p></div>
+      <div className="bg-white text-slate-800 rounded-xl px-4 py-3 flex items-center gap-3 text-xs"><CalendarDays size={17} />{new Intl.DateTimeFormat("tr-TR", { dateStyle: "full" }).format(new Date())}</div>
+    </div>
+    {poll.error && <p role="alert" className="text-amber-300 text-sm">{poll.error}</p>}
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+      {metrics.map(({ label, value, Icon, tone, id, detail }) => <section key={id} data-testid={id} className="reference-metric bg-white rounded-xl p-4 text-slate-900 flex gap-3 min-w-0">
+        <div className={`metric-icon metric-${tone}`}><Icon size={25} strokeWidth={1.7} /></div>
+        <div className="min-w-0 flex-1"><h2 className="text-xs text-slate-600">{label}</h2><div className={`font-display font-bold mt-2 truncate ${id === "metric-now-playing" ? "text-lg" : "text-3xl"}`}>{value}</div><p className="text-[11px] text-slate-500 mt-1 truncate">{detail}</p></div>
+      </section>)}
+    </div>
+    <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-3 items-start" data-testid="dashboard-columns">
+      <section className="bg-white text-slate-900 rounded-xl min-w-0 p-4" data-testid="device-status-card">
+        <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+          <div><h2 className="font-display text-lg font-semibold">Cihaz Durumu</h2><p className="text-xs text-slate-500 mt-1">Tüm şubelerinizdeki cihazların anlık durumu</p></div>
+          <div className="flex flex-wrap gap-2">
+            <select aria-label="Şube filtresi" className="reference-filter" value={branch} onChange={e => changeFilter(setBranch, e.target.value)}><option value="">Tüm Şubeler</option>{branches.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
+            <select aria-label="Durum filtresi" className="reference-filter" value={status} onChange={e => changeFilter(setStatus, e.target.value)}><option value="">Tüm Durumlar</option><option value="online">Çevrimiçi</option><option value="offline">Çevrimdışı</option></select>
+            <label className="relative"><Search size={14} className="absolute left-2 top-3 text-slate-400" /><input aria-label="Cihaz ara" className="reference-filter pl-7 w-32" placeholder="Cihaz ara" value={search} onChange={e => changeFilter(setSearch, e.target.value)} /></label>
           </div>
         </div>
-      </div>
-
-      {/* Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-        {metrics.map(({ key, label, icon: Icon, tone, testid }) => {
-          const t = toneClasses(tone);
-          return (
-            <Card
-              key={key}
-              data-testid={testid}
-              className="relative p-6 bg-white border border-slate-200/80 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300 overflow-hidden group"
-            >
-              <div className={`absolute top-0 left-0 right-0 h-1 ${t.bar}`} />
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">{label}</div>
-                  <div className="mt-3 font-display text-4xl font-extrabold text-slate-900 tracking-tight">
-                    {summary?.[key] ?? "—"}
-                  </div>
-                </div>
-                <div className={`w-11 h-11 rounded-xl flex items-center justify-center ${t.icon}`}>
-                  <Icon className="w-5 h-5" />
-                </div>
-              </div>
-            </Card>
-          );
-        })}
-      </div>
-
-      {/* Split content */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Live devices */}
-        <Card className="lg:col-span-2 p-6 bg-white border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between mb-5">
-            <div>
-              <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-[#C5A059]" />
-                <h2 className="font-display text-lg font-semibold text-slate-900">Canlı Cihaz Durumu</h2>
-              </div>
-              <p className="text-xs text-slate-500 mt-1">Windows Player cihazlarınızın anlık görünümü</p>
-            </div>
-            <Button variant="ghost" size="sm" asChild data-testid="devices-view-all-btn">
-              <Link to="/cihazlar" className="text-[#8b6f2f] hover:text-[#C5A059]">
-                Tümünü gör <ArrowUpRight className="w-3 h-3 ml-1" />
-              </Link>
-            </Button>
-          </div>
-          <div className="space-y-2">
-            {devices.slice(0, 6).map((d) => (
-              <div
-                key={d.id}
-                data-testid={`dashboard-device-row-${d.id}`}
-                className="flex items-center justify-between p-3 rounded-lg border border-slate-100 hover:border-[#C5A059]/40 hover:bg-[#FAF9F6] transition-colors"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                      d.status === "online" ? "bg-emerald-50" : "bg-rose-50"
-                    }`}
-                  >
-                    {d.status === "online" ? (
-                      <Wifi className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <WifiOff className="w-4 h-4 text-rose-600" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-medium text-slate-900 truncate font-mono text-sm">{d.name}</div>
-                    <div className="text-xs text-slate-500 truncate">{d.current_playlist}</div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-4">
-                  <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-500">
-                    <Volume2 className="w-3 h-3" /> {d.volume}%
-                  </div>
-                  <Badge
-                    className={`${
-                      d.status === "online"
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
-                        : "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-50"
-                    } border font-semibold`}
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${d.status === "online" ? "bg-emerald-500" : "bg-rose-500"}`} />
-                    {d.status === "online" ? "Çevrimiçi" : "Çevrimdışı"}
-                  </Badge>
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-
-        {/* Upcoming schedules */}
-        <Card className="p-6 bg-white border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between mb-5">
-            <div>
-              <h2 className="font-display text-lg font-semibold text-slate-900">Yaklaşan Zamanlamalar</h2>
-              <p className="text-xs text-slate-500 mt-1">Sıradaki oynatım planı</p>
-            </div>
-          </div>
-          <div className="space-y-3">
-            {schedules.slice(0, 5).map((s) => (
-              <div key={s.id} className="p-3 rounded-lg bg-[#FAF9F6] border border-slate-100">
-                <div className="flex items-center justify-between">
-                  <div className="text-sm font-semibold text-slate-900 truncate">{s.title}</div>
-                  <Badge
-                    variant="outline"
-                    className={`text-[10px] ${
-                      s.type === "playlist"
-                        ? "border-[#C5A059]/40 text-[#8b6f2f] bg-[#C5A059]/5"
-                        : "border-slate-300 text-slate-700"
-                    }`}
-                  >
-                    {s.type === "playlist" ? "Playlist" : "Anons"}
-                  </Badge>
-                </div>
-                <div className="mt-1.5 text-xs text-slate-500 font-mono">
-                  {(s.days || []).length ? s.days.join(", ") : "Her gün"} · {s.start_time}{s.end_time ? ` - ${s.end_time}` : ""}
-                </div>
-                <div className="mt-1 text-[11px] text-slate-400">
-                  {(s.target_branch_ids || []).length || "Tüm"} şube
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs whitespace-nowrap reference-device-table">
+            <thead><tr>{["Cihaz Adı", "Şube", "Şu Anda Çalan", "Durum", "Ses", "Son Bağlantı"].map(v => <th key={v} className="text-left font-medium text-slate-600 bg-slate-50 px-3 py-3">{v}</th>)}</tr></thead>
+            <tbody>{filtered.slice(currentPage * 8, currentPage * 8 + 8).map(d => {
+              const volume = Number.isInteger(d.reported_volume) ? d.reported_volume : d.volume;
+              return <tr key={d.id} data-testid={`dashboard-device-row-${d.id}`} className={selected?.id === d.id ? "bg-[#C5A059]/5" : ""}>
+                <td><button className="flex items-center gap-2 text-left hover:text-[#8b6f2f]" aria-pressed={selected?.id === d.id} onClick={() => setSelectedId(d.id)}><MonitorSpeaker size={19} className="text-slate-500" /><span className="max-w-[130px] truncate">{d.name}</span></button></td>
+                <td className="max-w-[140px] truncate">{d.branch_name || "—"}</td><td className="max-w-[160px] truncate">{d.current_track_title || "—"}</td>
+                <td><span className={`inline-flex items-center gap-1.5 ${d.status === "online" ? "text-emerald-600" : "text-rose-600"}`}><span className="w-2 h-2 rounded-full bg-current" />{d.status === "online" ? "Aktif" : "Çevrimdışı"}</span></td>
+                <td><div className="flex items-center gap-2"><div className="w-12 h-1.5 rounded-full bg-slate-200 overflow-hidden"><div className="h-full bg-lime-500 rounded-full" style={{ width: `${Number.isInteger(volume) ? Math.max(0, Math.min(100, volume)) : 0}%` }} /></div><span>{Number.isInteger(volume) ? `%${volume}` : "—"}</span></div></td>
+                <td className="text-slate-500">{lastSeen(d.last_seen)}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
+        {!filtered.length && <p className="text-sm text-slate-500 py-10 text-center">{poll.data ? "Bu filtrelere uygun cihaz yok." : "Cihazlar yükleniyor…"}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-5 text-xs text-slate-500"><span>{filtered.length} cihaz listeleniyor</span><div className="flex items-center gap-2"><button aria-label="Önceki sayfa" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} className="reference-page disabled:opacity-30"><ChevronLeft size={15} /></button><span className="reference-page bg-[#F5D35A] text-black">{currentPage + 1}</span><span>/ {pages}</span><button aria-label="Sonraki sayfa" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)} className="reference-page disabled:opacity-30"><ChevronRight size={15} /></button></div></div>
+        <Link data-testid="devices-view-all-btn" to="/cihazlar" className="inline-block text-xs text-[#8b6f2f] mt-4">Cihaz yönetimine git →</Link>
+      </section>
+      <aside className="space-y-3 min-w-0">
+        <NowPlaying devices={devices} stale={!!poll.error || !poll.data} refresh={poll.refresh} selectedDeviceId={selected?.id} onSelectDevice={setSelectedId} />
+        <section className="bg-white rounded-xl text-slate-900 p-4"><h2 className="font-display font-semibold mb-3">Hızlı İşlemler</h2><div className="grid grid-cols-2 gap-2">{[["/muzik", "Müzik Ekle", "Müzik kütüphanesi", Music2, "green"], ["/anonslar", "Anons Oluştur", "Anons yönetimi", Megaphone, "purple"], ["/zamanlama", "Zamanlama Yap", "Müzik / anons planla", CalendarDays, "blue"], ["/subeler", "Şube Yönet", "Şube düzenle", Building2, "gold"]].map(([to, label, hint, Icon, tone]) => <Link key={to} to={to} className="reference-quick-action"><span className={`metric-icon metric-${tone}`}><Icon size={19} /></span><span><span className="block text-[11px] font-medium">{label}</span><span className="block text-[9px] text-slate-500 mt-1">{hint}</span></span></Link>)}</div></section>
+        <section className="bg-white rounded-xl text-slate-900 p-4"><h2 className="font-display font-semibold mb-4">Genel Özet</h2><div className="grid grid-cols-3 divide-x divide-slate-100 text-center">{[[summary?.active_playlists, "Çalma Listesi", Music2], [summary?.scheduled_announcements, "Planlı Anons", Megaphone], [summary?.total_branches, "Şube", Building2]].map(([value, label, Icon]) => <div key={label}><Icon size={16} className="text-[#B38F46] mx-auto mb-2" /><strong className="text-lg">{value ?? "—"}</strong><span className="block text-[9px] text-slate-500 mt-1">{label}</span></div>)}</div></section>
+      </aside>
     </div>
-  );
+  </div>;
 }

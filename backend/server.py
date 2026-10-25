@@ -23,6 +23,9 @@ from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 from pymongo.read_preferences import ReadPreference
 from mutagen.mp3 import MP3
+from typing import Annotated
+from track_metadata import TrackMetadataUpdate, metadata as audio_metadata, mp3_info
+from music_audit import audited
 from mutagen.wave import WAVE
 from mutagen.mp4 import MP4
 from mutagen.aac import AAC
@@ -188,6 +191,14 @@ def validate_storage_path(path: str):
         raise HTTPException(status_code=400, detail="Geçersiz ses dosyası yolu")
 
 def validate_audio_content(data: bytes, ext: str):
+    if ext == "mp3":
+        try:
+            info = mp3_info(data)
+            if info.length > 0 and info.channels > 0 and info.sample_rate > 0:
+                return info
+        except Exception:
+            pass
+        raise HTTPException(400, "Geçersiz veya desteklenmeyen MP3 içeriği")
     if ext == "wav":
         try:
             if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
@@ -214,12 +225,13 @@ def validate_audio_content(data: bytes, ext: str):
         try:
             audio = parser(BytesIO(data))
             if audio.info.length > 0 and audio.info.channels > 0 and audio.info.sample_rate > 0:
-                return
+                return audio.info
         except Exception:
             continue
     raise HTTPException(status_code=400, detail="Geçersiz veya desteklenmeyen ses içeriği")
 
-async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str, owner_id: str) -> dict:
+
+async def inspect_audio_upload(file: UploadFile):
     name = file.filename or ""
     if not name or any(c in name for c in ("/", "\\", ":")) or any(ord(c) < 32 or ord(c) == 127 for c in name) or unquote(name) != name or name in (".", ".."):
         raise HTTPException(status_code=400, detail="Geçersiz dosya adı")
@@ -231,7 +243,13 @@ async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str,
         raise HTTPException(status_code=400, detail="Dosya boş")
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(status_code=400, detail="Dosya 25MB sınırını aşıyor")
-    await run_in_threadpool(validate_audio_content, data, ext)
+    info = await run_in_threadpool(validate_audio_content, data, ext)
+    detected = await run_in_threadpool(audio_metadata, data, name, ext, info)
+    return name, ext, data, detected
+
+
+async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str, owner_id: str) -> dict:
+    name, ext, data, detected = await inspect_audio_upload(file)
     path = f"{APP_NAME}/audio/{customer_id}/{uuid.uuid4().hex}.{ext}"
     validate_storage_path(path)
     # Keep a delayed candidate even if the remote PUT or following DB write fails.
@@ -252,12 +270,14 @@ async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str,
             try:
                 await db.files.update_one({"id": fdoc["id"]}, {"$set": {"is_deleted": True}})
             except Exception:
-                logging.getLogger(__name__).exception("Failed to clean up announcement upload file record")
+                logging.getLogger(__name__).error("Failed to clean up announcement upload file record")
         raise
     return {
         "storage_path": result["path"], "original_filename": name,
         "content_type": AUDIO_MIME[ext], "size": result["size"], "has_file": True,
+        **({"detected_metadata": detected} if owner_type == "track" else {}),
     }
+
 
 # ---------- device status ----------
 OFFLINE_AFTER = int(os.environ.get("DEVICE_OFFLINE_SECONDS", "120"))
@@ -596,12 +616,14 @@ class DeviceUpdateIn(BaseModel):
     activated: Optional[bool] = None
     current_playlist_id: Optional[str] = None
 
-class TrackIn(BaseModel):
-    title: str
-    artist: Optional[str] = ""
+class TrackIn(TrackMetadataUpdate):
+    title: StrictStr = Field(min_length=1, max_length=120)
+    artist: StrictStr = Field(default="", max_length=120)
+    album: str = Field(default="", max_length=120)
     duration: Optional[str] = "0:00"
     file_url: Optional[str] = ""
     customer_id: Optional[str] = None
+
 
 class PlaylistIn(BaseModel):
     name: str
@@ -692,9 +714,14 @@ class ScheduleUpdateIn(ScheduleIn):
 
 class HeartbeatIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    music_control_version: Optional[Literal[1]] = None
     ip: StrictStr = Field(default="", max_length=64)
     version: StrictStr = Field(default="", max_length=64)
-    playback_state: Optional[Literal["idle", "playing", "retrying", "stopped", "error"]] = None
+    playback_state: Optional[Literal["idle", "playing", "paused", "retrying", "stopped", "error"]] = None
+    current_track_artist: Optional[StrictStr] = Field(default=None, max_length=120)
+    next_track_title: Optional[StrictStr] = Field(default=None, max_length=120)
+    next_track_id: Optional[StrictStr] = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    active_playlist_name: Optional[StrictStr] = Field(default=None, max_length=120)
     current_track_id: Optional[StrictStr] = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     reported_volume: Optional[StrictInt] = Field(default=None, ge=0, le=100)
     last_playback_error: Optional[Literal["download", "playback", "authorization", "unexpected", "no_tracks", "tts", "quota", "ack"]] = None
@@ -702,6 +729,7 @@ class HeartbeatIn(BaseModel):
     audio_source: Optional[Literal["music", "announcement", "emergency"]] = None
     music_volume: Optional[StrictInt] = Field(default=None, ge=0, le=100)
     applied_volume_revision: Optional[StrictInt] = Field(default=None, ge=0)
+
 
 
 async def validate_manager_device_assignment(customer_id, branch_id, activated, user):
@@ -1164,21 +1192,30 @@ async def create_track(body: TrackIn, user: dict = Depends(get_current_user)):
     return doc
 
 @api_router.post("/tracks/upload", status_code=201)
+@audited(globals(), "tracks")
 async def upload_track(
     file: UploadFile = File(...),
-    title: str = Form(""),
-    artist: str = Form(""),
+    title: Annotated[Optional[str], Form()] = None,
+    artist: Annotated[Optional[str], Form()] = None,
     duration: str = Form("0:00"),
     customer_id: str = Form(""),
     user: dict = Depends(get_current_user),
+    album: Annotated[Optional[str], Form()] = None,
 ):
     cid = resolve_customer_id(user, customer_id or None)
     await require_customer(cid)
+    # Validate user-provided values before any object storage operation.
+    overrides = {k: v for k, v in {"title": title, "artist": artist, "album": album}.items() if v is not None and (k != "title" or v.strip())}
+    try:
+        overrides = TrackMetadataUpdate(**overrides).model_dump(exclude_unset=True)
+    except ValidationError:
+        raise HTTPException(422, "Parça adı, sanatçı ve albüm en fazla 120 karakter olmalı") from None
     tid = secrets.token_hex(8)
     meta = await save_audio_upload(file, cid, "track", tid)
+    detected = meta.pop("detected_metadata", {})
     doc = {
-        "id": tid, "customer_id": cid, "title": title or meta["original_filename"],
-        "artist": artist, "duration": duration, **meta, "created_at": now_iso(),
+        "id": tid, "customer_id": cid, **detected, **overrides,
+        **meta, "created_at": now_iso(),
     }
     try:
         await insert_customer_document("tracks", doc)
@@ -1188,10 +1225,34 @@ async def upload_track(
                 await db.files.update_many({"owner_type": "track", "owner_id": tid, "customer_id": cid},
                                            {"$set": {"is_deleted": True}})
         except Exception:
-            logging.getLogger(__name__).exception("Failed to clean up track upload")
+            logging.getLogger(__name__).error("Failed to clean up track upload")
         raise
     doc.pop("_id", None)
     return doc
+
+
+@api_router.post("/tracks/metadata")
+async def preview_track_metadata(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    tenant_query(user)
+    _, _, _, detected = await inspect_audio_upload(file)
+    return detected
+
+
+@api_router.patch("/tracks/{tid}")
+@relationship_write(globals(), "tracks", "tid")
+@audited(globals(), "tracks", "tid")
+async def update_track_metadata(tid: str, body: TrackMetadataUpdate, user: dict = Depends(get_current_user)):
+    doc = await get_tenant_doc("tracks", tid, user)
+    values = body.model_dump(exclude_unset=True)
+    if not values: raise HTTPException(422, "Değiştirilecek bilgi gerekli")
+    await scoped_db().tracks.update_one({"id": tid, "customer_id": doc["customer_id"]}, {"$set": values})
+    current = {**doc, **values}
+    await scoped_db().devices.update_many({"customer_id": doc["customer_id"], "current_track_id": tid},
+        {"$set": {"current_track_title": current["title"], "current_track_artist": current.get("artist", "")}})
+    await scoped_db().devices.update_many({"customer_id": doc["customer_id"], "next_track_id": tid},
+        {"$set": {"next_track_title": current["title"]}})
+    return await scoped_db().tracks.find_one({"id": tid, "customer_id": doc["customer_id"]}, {"_id": 0})
+
 
 @api_router.delete("/tracks/{tid}")
 @relationship_write(globals(), "tracks", "tid")
@@ -1524,12 +1585,23 @@ async def player_heartbeat(request: Request, device: dict = Depends(get_device_b
             body = HeartbeatIn.model_validate(json.loads(data)).model_dump(exclude_unset=True)
         except (ValueError, ValidationError, UnicodeError, RecursionError):
             raise HTTPException(422, "Geçersiz heartbeat verisi") from None
+    ids = [body.get(field) for field in ("current_track_id", "next_track_id") if body.get(field)]
+    names = await db.tracks.find({"customer_id": device["customer_id"], "id": {"$in": ids}},
+        {"_id": 0, "id": 1, "title": 1, "artist": 1}).to_list(None) if ids else []
+    by_id = {track["id"]: track for track in names}
+    current = by_id.get(body.get("current_track_id"))
+    if current:
+        body.update(current_track_title=(current.get("title") or "")[:120], current_track_artist=(current.get("artist") or "")[:120])
+    upcoming = by_id.get(body.get("next_track_id"))
+    if upcoming: body["next_track_title"] = (upcoming.get("title") or "")[:120]
     await db.devices.update_one({"id": device["id"]}, {"$set": {
         "status": "online", "last_seen": now_iso(),
-        **{field: None for field in ("playback_state", "current_track_id", "reported_volume", "last_playback_error", "current_track_title", "audio_source", "music_volume", "applied_volume_revision")},
+        **{field: None for field in ("playback_state", "current_track_id", "reported_volume", "last_playback_error", "current_track_title", "current_track_artist", "next_track_title", "next_track_id", "active_playlist_name", "music_control_version", "audio_source", "music_volume", "applied_volume_revision")},
         **body,
     }})
-    return {"ok": True, "server_time": now_iso()}
+    return {"ok": True, "server_time": now_iso(), "track_metadata": names}
+
+
 
 @api_router.get("/player/config")
 async def player_config(device: dict = Depends(get_device_by_key)):
@@ -1902,6 +1974,8 @@ async def readiness():
 
 from player_controls import install as install_player_controls
 install_player_controls(globals(), api_router)
+from music_controls import install as install_music_controls
+install_music_controls(globals(), api_router)
 app.include_router(api_router)
 
 app.add_middleware(UploadLimitMiddleware)
