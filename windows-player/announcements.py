@@ -34,7 +34,6 @@ def run_announcements(client, stop, emit, engine_factory, poll_seconds=5, audio_
                         try:
                             while getattr(stop, "emergency_pending", False) and not stop.is_set():
                                 stop.wait(0.2)
-                            path = client.download_announcement(event, directory, stop)
                             if stop.is_set() or stop.paused:
                                 break
                             # Revalidates tenant, scope, target and server deadline.
@@ -47,7 +46,13 @@ def run_announcements(client, stop, emit, engine_factory, poll_seconds=5, audio_
                                 client.journal.write(journal_key, record)
                                 if not client.prepare_delivery(event, record["attempt_id"]).get("prepared"):
                                     client.journal.write(journal_key); record = None
-                                    seen.add(event["event_id"]); continue
+                                    continue
+                            # Prepare before download so download failures are reported
+                            # and count toward the server's bounded pre-start retries.
+                            path = client.download_announcement(event, directory, stop)
+                            if stop.is_set() or stop.paused:
+                                break
+                            if reliable:
                                 if not client.delivery_state(event, record["attempt_id"], "start").get("can_start"):
                                     raise PlayerError("Anons başlatma onayı alınamadı.")
                                 record["phase"] = "started"
@@ -90,6 +95,7 @@ def run_announcements(client, stop, emit, engine_factory, poll_seconds=5, audio_
                         except PlayerError as exc:
                             if exc.status in (401, 403):
                                 raise
+                            stop.last_error = "playback" if record and record["phase"] == "started" else "download"
                             emit("music", "Anons erişilemiyor veya süresi doldu; müzik devam ediyor.")
                         finally:
                             try:

@@ -85,7 +85,8 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => {
     // Customer rows include branch/device counts and manager details.
-    if (res.config?.method && !["get", "head", "options"].includes(res.config.method.toLowerCase())) clearListCache();
+    const telemetryRead = res.config?.method?.toLowerCase() === "post" && res.config.url === "/operations/device-telemetry";
+    if (res.config?.method && !telemetryRead && !["get", "head", "options"].includes(res.config.method.toLowerCase())) clearListCache();
     return res;
   },
   (err) => {

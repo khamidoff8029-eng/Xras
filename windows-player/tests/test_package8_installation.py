@@ -17,13 +17,16 @@ from updates import select_release, verify_installer, read_signature
 class UpdateTests(unittest.TestCase):
     def setUp(self):
         from release import runtime_channel, runtime_architecture
-        self.release = {"version": "0.9.0", "channel": runtime_channel(), "architecture": runtime_architecture(),
+        major, minor, _ = (int(part) for part in VERSION.split("."))
+        self.next_version = "%d.%d.0" % (major, minor + 1)
+        self.latest_version = "%d.%d.0" % (major, minor + 2)
+        self.release = {"version": self.next_version, "channel": runtime_channel(), "architecture": runtime_architecture(),
             "url": "https://updates.example.invalid/player.exe", "sha256": "a" * 64, "signer_thumbprint": "b" * 40}
     def catalog(self, *releases): return {"protocol": 1, "releases": list(releases)}
 
     def test_version_order_channel_architecture_and_no_downgrade(self):
-        latest = {**self.release, "version": "0.10.0"}
-        self.assertEqual(select_release(self.catalog(self.release, latest))["version"], "0.10.0")
+        latest = {**self.release, "version": self.latest_version}
+        self.assertEqual(select_release(self.catalog(self.release, latest))["version"], self.latest_version)
         self.assertIsNone(select_release(self.catalog({**self.release, "version": VERSION})))
         self.assertIsNone(select_release(self.catalog({**self.release, "architecture": "arm64"})))
         self.assertIsNone(select_release(self.catalog()))
@@ -72,7 +75,8 @@ class PackagingTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("package8_build", Path(__file__).resolve().parents[1] / "packaging" / "build.py")
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         module.validate_profile("modern", (3, 12, 10), (10, 0), "6.22.3")
-        module.validate_profile("legacy", (3, 8, 10), (6, 1), "5.13.2")
+        with self.assertRaises(RuntimeError):
+            module.validate_profile("legacy", (3, 8, 10), (6, 1), "5.13.2")
         for profile, python, windows, packager in (("modern", (3, 12, 10), (6, 1), "6.22.3"),
             ("legacy", (3, 12, 10), (6, 1), "5.13.2"), ("legacy", (3, 8, 10), (10, 0), "5.13.2")):
             with self.assertRaises(RuntimeError): module.validate_profile(profile, python, windows, packager)

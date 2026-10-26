@@ -114,7 +114,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
         server.put_object.assert_not_called()
 
     async def test_request_limit_before_parse(self):
-        for length, status in ((MAX_UPLOAD_BODY + 1, 413), (-1, 400)):
+        for length, status in ((501 * 1024 * 1024 + 1, 413), (-1, 400)):
             response = await self.client.post("/api/tracks/upload", content=b"unused",
                         headers={"Content-Type": "multipart/form-data; boundary=test", "Content-Length": str(length)})
             self.assertEqual(response.status_code, status)
@@ -127,7 +127,8 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
             value = SpooledTemporaryFile(*args, **kwargs); files.append(value); return value
         async def chunks():
             yield b'--test\r\nContent-Disposition: form-data; name="file"; filename="test.wav"\r\n\r\n'
-            for _ in range(27): yield b"x" * (1024 * 1024)
+            for _ in range(502):
+                yield b"x" * (1024 * 1024)
         with patch("starlette.formparsers.SpooledTemporaryFile", side_effect=track):
             response = await self.client.post("/api/tracks/upload", content=chunks(),
                          headers={"Content-Type": "multipart/form-data; boundary=test"})

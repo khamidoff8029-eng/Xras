@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.audit_support import Database
 
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -28,6 +29,7 @@ class RoleTenantTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.db = MagicMock()
+        self.db.audit_events = Database().audit_events
         self.db.users.find_one = AsyncMock()
         self.db.customers.find_one = AsyncMock(return_value={"id": "customer"})
         self.collection = MagicMock()

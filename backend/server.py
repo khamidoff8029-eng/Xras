@@ -1,8 +1,8 @@
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi.exceptions import RequestValidationError
 from fastapi import Query, FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Response
+from fastapi.exceptions import RequestValidationError
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
@@ -23,9 +23,8 @@ from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 from pymongo.read_preferences import ReadPreference
 from mutagen.mp3 import MP3
-from typing import Annotated
 from track_metadata import TrackMetadataUpdate, metadata as audio_metadata, mp3_info
-from music_audit import audited
+from audio_file_validation import inspect_file as inspect_large_audio_file
 from mutagen.wave import WAVE
 from mutagen.mp4 import MP4
 from mutagen.aac import AAC
@@ -44,6 +43,8 @@ from starlette.background import BackgroundTask
 from relationships import current_session, SessionDatabase, relationship_write
 import storage_lifecycle
 import broadcast_engine
+import operations
+from operations import audited
 import hashlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -56,6 +57,8 @@ except Exception:
 db = client[os.environ['DB_NAME']]
 
 app = FastAPI(title="Xras API")
+
+
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error(request: Request, exc: RequestValidationError):
     # Validation responses must not echo passwords or other submitted secrets.
@@ -124,6 +127,36 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
     resp.raise_for_status()
     return resp.json()
 
+def put_object_stream(path, file_obj, content_type, size):
+    validate_storage_path(path)
+    key = init_storage()
+
+    headers = {
+        "X-Storage-Key": key,
+        "Content-Type": content_type,
+        "Content-Length": str(size),
+    }
+
+    for attempt in range(2):
+        file_obj.seek(0)
+        with requests.put(
+            f"{STORAGE_URL}/objects/{path}",
+            headers=headers,
+            data=file_obj,
+            timeout=(10, 900),
+            allow_redirects=False,
+            stream=True,
+        ) as resp:
+            reject_storage_redirect(resp)
+
+            if resp.status_code == 404 and attempt == 0:
+                key = init_storage(force=True)
+                headers["X-Storage-Key"] = key
+                continue
+
+            resp.raise_for_status()
+            return resp.json()
+
 def get_object(path: str):
     validate_storage_path(path)
     key = init_storage()
@@ -180,6 +213,7 @@ def delete_object(path: str):
 ALLOWED_AUDIO_EXT = {"mp3", "wav", "m4a", "ogg", "aac"}
 AUDIO_MIME = {"mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4", "ogg": "audio/ogg", "aac": "audio/aac"}
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+MAX_TRACK_BYTES = 500 * 1024 * 1024
 
 def validate_storage_path(path: str):
     if not isinstance(path, str) or not path.startswith(f"{APP_NAME}/audio/"):
@@ -230,52 +264,124 @@ def validate_audio_content(data: bytes, ext: str):
             continue
     raise HTTPException(status_code=400, detail="Geçersiz veya desteklenmeyen ses içeriği")
 
-
-async def inspect_audio_upload(file: UploadFile):
+async def inspect_audio_upload(file: UploadFile, max_bytes=MAX_AUDIO_BYTES):
     name = file.filename or ""
     if not name or any(c in name for c in ("/", "\\", ":")) or any(ord(c) < 32 or ord(c) == 127 for c in name) or unquote(name) != name or name in (".", ".."):
         raise HTTPException(status_code=400, detail="Geçersiz dosya adı")
+
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if ext not in ALLOWED_AUDIO_EXT:
         raise HTTPException(status_code=400, detail="Desteklenmeyen dosya türü. MP3, WAV, M4A, OGG, AAC desteklenir.")
-    data = await file.read(MAX_AUDIO_BYTES + 1)
+
+    data = await file.read(max_bytes + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Dosya boş")
-    if len(data) > MAX_AUDIO_BYTES:
-        raise HTTPException(status_code=400, detail="Dosya 25MB sınırını aşıyor")
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=400, detail="Dosya boyutu sınırı aşıyor")
+
     info = await run_in_threadpool(validate_audio_content, data, ext)
     detected = await run_in_threadpool(audio_metadata, data, name, ext, info)
     return name, ext, data, detected
 
-
 async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str, owner_id: str) -> dict:
-    name, ext, data, detected = await inspect_audio_upload(file)
+    is_track = owner_type == "track"
+    if not is_track:
+        name, ext, data, detected = await inspect_audio_upload(file)
+    if is_track:
+        name = file.filename or ""
+        if (
+            not name
+            or any(c in name for c in ("/", "\\", ":"))
+            or any(ord(c) < 32 or ord(c) == 127 for c in name)
+            or unquote(name) != name
+            or name in (".", "..")
+        ):
+            raise HTTPException(status_code=400, detail="Geçersiz dosya adı")
+
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if ext not in ALLOWED_AUDIO_EXT:
+            raise HTTPException(status_code=400, detail="Desteklenmeyen dosya türü")
+
+        # Dosyanın tamamını RAM'e almadan boyutunu kontrol et.
+        await file.seek(0)
+        size = 0
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_TRACK_BYTES:
+                raise HTTPException(status_code=400, detail="Müzik dosyası 500 MiB sınırını aşıyor")
+
+        if size == 0:
+            raise HTTPException(status_code=400, detail="Dosya boş")
+
+        await file.seek(0)
+
+        # Small files retain the original path; large parsers use bounded reads.
+        if size <= MAX_AUDIO_BYTES:
+            await file.seek(0)
+            name, ext, data, detected = await inspect_audio_upload(file)
+        else:
+            try:
+                detected = await run_in_threadpool(inspect_large_audio_file, file.file, name, ext, size)
+            except Exception:
+                raise HTTPException(400, "Geçersiz veya doğrulama sınırını aşan ses dosyası") from None
     path = f"{APP_NAME}/audio/{customer_id}/{uuid.uuid4().hex}.{ext}"
     validate_storage_path(path)
-    # Keep a delayed candidate even if the remote PUT or following DB write fails.
+
     await storage_lifecycle.register_candidate(globals(), path, customer_id)
-    result = await run_in_threadpool(put_object, path, data, AUDIO_MIME[ext])
+
+    if is_track and size > MAX_AUDIO_BYTES:
+        result = await run_in_threadpool(
+            put_object_stream, path, file.file, AUDIO_MIME[ext], size
+        )
+    else:
+        result = await run_in_threadpool(
+            put_object, path, data, AUDIO_MIME[ext]
+        )
+
     validate_storage_path(result["path"])
     if result["path"] != path:
         raise HTTPException(status_code=502, detail="Storage dosya yolu eşleşmedi")
+    if is_track and size > MAX_AUDIO_BYTES and (type(result.get("size")) is not int or result["size"] != size):
+        raise HTTPException(status_code=502, detail="Storage dosya boyutu eşleşmedi")
+
     fdoc = {
-        "id": secrets.token_hex(8), "storage_path": result["path"], "customer_id": customer_id,
-        "owner_type": owner_type, "owner_id": owner_id, "original_filename": name,
-        "content_type": AUDIO_MIME[ext], "size": result["size"], "is_deleted": False, "created_at": now_iso(),
+        "id": secrets.token_hex(8),
+        "storage_path": result["path"],
+        "customer_id": customer_id,
+        "owner_type": owner_type,
+        "owner_id": owner_id,
+        "original_filename": name,
+        "content_type": AUDIO_MIME[ext],
+        "size": result["size"],
+        "is_deleted": False,
+        "created_at": now_iso(),
     }
+
     try:
         await insert_customer_document("files", fdoc)
     except Exception:
         if owner_type == "announcement":
             try:
-                await db.files.update_one({"id": fdoc["id"]}, {"$set": {"is_deleted": True}})
+                await db.files.update_one(
+                    {"id": fdoc["id"]},
+                    {"$set": {"is_deleted": True}}
+                )
             except Exception:
-                logging.getLogger(__name__).error("Failed to clean up announcement upload file record")
+                logging.getLogger(__name__).error(
+                    "Failed to clean up announcement upload file record"
+                )
         raise
+
     return {
-        "storage_path": result["path"], "original_filename": name,
-        "content_type": AUDIO_MIME[ext], "size": result["size"], "has_file": True,
-        **({"detected_metadata": detected} if owner_type == "track" else {}),
+        "storage_path": result["path"],
+        "original_filename": name,
+        "content_type": AUDIO_MIME[ext],
+        "size": result["size"],
+        "has_file": True,
+        **({"detected_metadata": detected} if is_track else {}),
     }
 
 
@@ -815,7 +921,8 @@ async def dashboard_summary(customer_id: Optional[str] = None, user: dict = Depe
         cust_q = {"id": customer_id}
     total_customers = await db.customers.count_documents(cust_q)
     total_branches = await db.branches.count_documents(tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {}))
-    devices = await db.devices.find(q, {"_id": 0, "api_key": 0}).to_list(None)
+    devices = await db.devices.find(q, {"_id": 0, "id": 1, "customer_id": 1, "branch_id": 1,
+                                       "activated": 1, "status": 1, "last_seen": 1}).to_list(None)
     customers, branches = await device_scope_maps(devices)
     online = sum(scoped_device_status(d, customers.get(d["customer_id"]),
         branches.get((d["customer_id"], d.get("branch_id")))) == "online" for d in devices)
@@ -884,6 +991,7 @@ async def list_customers(user: dict = Depends(require_xras), limit: PageLimit = 
     return customers
 
 @api_router.post("/customers", status_code=201)
+@audited(globals(), "customers")
 async def create_customer(body: CustomerIn, user: dict = Depends(require_xras)):
     doc = {"id": secrets.token_hex(8), **body.model_dump(), "created_at": now_iso()}
     await db.customers.insert_one(doc)
@@ -901,6 +1009,7 @@ async def create_customer(body: CustomerIn, user: dict = Depends(require_xras)):
     return doc
 
 @api_router.patch("/customers/{cid}")
+@audited(globals(), "customers", "cid")
 async def update_customer(cid: str, body: CustomerUpdateIn, user: dict = Depends(require_xras)):
     res = await db.customers.update_one({"id": cid}, {"$set": body.model_dump(exclude_unset=True)})
     if res.matched_count == 0:
@@ -919,7 +1028,7 @@ async def delete_customer(cid: str, user: dict = Depends(require_xras)):
             raise HTTPException(status_code=409, detail="Müşteriye atanmış cihaz var. Önce cihazı kaldırın.")
         await scoped_db().files.update_many({"customer_id": cid}, {"$set": {"is_deleted": True}}, session=session)
         await scoped_db().branches.delete_many({"customer_id": cid}, session=session)
-        for collection in ("playlists", "tracks", "announcements", "schedules", "broadcast_deliveries", "emergency_requests", "emergency_months"):
+        for collection in ("playlists", "tracks", "announcements", "schedules", "broadcast_deliveries", "emergency_requests", "emergency_months", "publication_targets"):
             await scoped_db()[collection].delete_many({"customer_id": cid}, session=session)
         managers = await scoped_db().users.find(
             {"customer_id": cid, "role": "manager"}, {"_id": 0, "email": 1}, session=session
@@ -927,6 +1036,7 @@ async def delete_customer(cid: str, user: dict = Depends(require_xras)):
         await scoped_db().login_attempts.delete_many({"identifier": {"$in": [u["email"] for u in managers]}}, session=session)
         await scoped_db().users.delete_many({"customer_id": cid, "role": "manager"}, session=session)
         await scoped_db().customers.delete_one({"id": cid}, session=session)
+        await operations.record_success(globals(), user, "delete_customer", "customers", cid, cid)
         return {"ok": True}
 
     return await run_customer_transaction(remove)
@@ -946,6 +1056,7 @@ async def list_users(user: dict = Depends(require_xras), limit: PageLimit = None
     return await list_page(db.users, {}, {"_id": 0, "password_hash": 0}, limit, offset, response)
 
 @api_router.post("/users/managers", status_code=201)
+@audited(globals(), "users")
 async def create_manager(body: ManagerIn, user: dict = Depends(require_xras)):
     email = body.email.strip().lower()
     if await db.users.find_one({"email": email}):
@@ -963,6 +1074,7 @@ async def create_manager(body: ManagerIn, user: dict = Depends(require_xras)):
     return doc
 
 @api_router.patch("/users/{uid}")
+@audited(globals(), "users", "uid")
 async def update_user(uid: str, body: UserUpdateIn, user: dict = Depends(require_xras)):
     upd = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
     password_changed = "password" in upd
@@ -1008,6 +1120,7 @@ async def list_branches(customer_id: Optional[str] = None, user: dict = Depends(
 
 @api_router.post("/branches", status_code=201)
 @relationship_write(globals(), "branches")
+@audited(globals(), "branches")
 async def create_branch(body: BranchIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
     await require_customer(cid)
@@ -1030,6 +1143,7 @@ async def create_branch(body: BranchIn, user: dict = Depends(get_current_user)):
 
 @api_router.patch("/branches/{bid}")
 @relationship_write(globals(), "branches", "bid")
+@audited(globals(), "branches", "bid")
 async def update_branch(bid: str, body: BranchUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("branches", bid, user)
     upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
@@ -1042,6 +1156,7 @@ async def update_branch(bid: str, body: BranchUpdateIn, user: dict = Depends(get
 
 @api_router.delete("/branches/{bid}")
 @relationship_write(globals(), "branches", "bid")
+@audited(globals(), "branches", "bid")
 async def delete_branch(bid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("branches", bid, user)
     device = await scoped_db().devices.find_one({"branch_id": doc["id"]}, {"_id": 0})
@@ -1086,6 +1201,7 @@ async def list_devices(customer_id: Optional[str] = None, user: dict = Depends(g
 
 @api_router.post("/devices", status_code=201)
 @relationship_write(globals(), "devices")
+@audited(globals(), "devices")
 async def create_device(body: DeviceIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
     await require_customer(cid)
@@ -1115,6 +1231,7 @@ async def create_device(body: DeviceIn, user: dict = Depends(get_current_user)):
 
 @api_router.patch("/devices/{did}")
 @relationship_write(globals(), "devices", "did")
+@audited(globals(), "devices", "did")
 async def update_device(did: str, body: DeviceUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("devices", did, user)
     upd = {k: v for k, v in body.model_dump(exclude_unset=True).items()
@@ -1153,6 +1270,7 @@ async def update_device(did: str, body: DeviceUpdateIn, user: dict = Depends(get
     return await scoped_db().devices.find_one({"id": did}, {"_id": 0, "api_key": 0})
 
 @api_router.post("/devices/{did}/rotate-key")
+@audited(globals(), "devices", "did")
 async def rotate_device_key(did: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("devices", did, user)
     new_key = "xpk_" + secrets.token_hex(20)
@@ -1161,6 +1279,7 @@ async def rotate_device_key(did: str, user: dict = Depends(get_current_user)):
 
 @api_router.delete("/devices/{did}")
 @relationship_write(globals(), "devices", "did")
+@audited(globals(), "devices", "did")
 async def delete_device(did: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("devices", did, user)
     if user.get("role") == "manager" and doc.get("branch_id"):
@@ -1183,6 +1302,7 @@ async def list_tracks(customer_id: Optional[str] = None, user: dict = Depends(ge
 
 @api_router.post("/tracks", status_code=201)
 @relationship_write(globals(), "tracks")
+@audited(globals(), "tracks")
 async def create_track(body: TrackIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
     await require_customer(cid)
@@ -1230,13 +1350,11 @@ async def upload_track(
     doc.pop("_id", None)
     return doc
 
-
 @api_router.post("/tracks/metadata")
 async def preview_track_metadata(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     tenant_query(user)
     _, _, _, detected = await inspect_audio_upload(file)
     return detected
-
 
 @api_router.patch("/tracks/{tid}")
 @relationship_write(globals(), "tracks", "tid")
@@ -1253,9 +1371,9 @@ async def update_track_metadata(tid: str, body: TrackMetadataUpdate, user: dict 
         {"$set": {"next_track_title": current["title"]}})
     return await scoped_db().tracks.find_one({"id": tid, "customer_id": doc["customer_id"]}, {"_id": 0})
 
-
 @api_router.delete("/tracks/{tid}")
 @relationship_write(globals(), "tracks", "tid")
+@audited(globals(), "tracks", "tid")
 async def delete_track(tid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("tracks", tid, user)
     await scoped_db().files.update_many({"owner_type": "track", "owner_id": tid, "customer_id": doc["customer_id"]}, {"$set": {"is_deleted": True}})
@@ -1285,6 +1403,7 @@ async def get_playlist(pid: str, user: dict = Depends(get_current_user)):
 
 @api_router.post("/playlists", status_code=201)
 @relationship_write(globals(), "playlists")
+@audited(globals(), "playlists")
 async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
     await verify_customer_refs("tracks", cid, body.track_ids, "parça")
@@ -1295,6 +1414,7 @@ async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_use
 
 @api_router.patch("/playlists/{pid}")
 @relationship_write(globals(), "playlists", "pid")
+@audited(globals(), "playlists", "pid")
 async def update_playlist(pid: str, body: PlaylistUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("playlists", pid, user)
     upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
@@ -1305,6 +1425,7 @@ async def update_playlist(pid: str, body: PlaylistUpdateIn, user: dict = Depends
 
 @api_router.delete("/playlists/{pid}")
 @relationship_write(globals(), "playlists", "pid")
+@audited(globals(), "playlists", "pid")
 async def delete_playlist(pid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("playlists", pid, user)
     await scoped_db().playlists.delete_one({"id": doc["id"]})
@@ -1320,11 +1441,21 @@ class BroadcastIn(BaseModel):
 
 @api_router.post("/announcements/{aid}/broadcast")
 @relationship_write(globals(), "announcements", "aid")
+@audited(globals(), "announcements", "aid")
 async def broadcast_announcement(aid: str, body: BroadcastIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
     customer = await scoped_db().customers.find_one({"id": doc["customer_id"]})
     if not customer or not customer.get("active", True) or not doc.get("active", True):
         raise HTTPException(403, "Müşteri ve anons aktif olmalı")
+    previous = await operations.find_publication_request(globals(), doc, body.request_id)
+    if previous:
+        return {"queued": True, "broadcast_id": body.request_id,
+                "broadcast_at": operations.instant(previous["sent_at"]).isoformat(),
+                "catchup_seconds": broadcast_engine.CATCHUP_SECONDS}
+    if current_session.get() is None:
+        # Atomic request identity + announcement update require the existing tenant lock.
+        # Do not publish partially on a standalone database or failed transaction probe.
+        raise HTTPException(503, "Güvenli yayın için MongoDB transaction desteği gerekli")
     if not doc.get("has_file") or not doc.get("storage_path"):
         raise HTTPException(400, "Önce anons ses dosyasını yükleyin")
     await verify_target_refs(user, doc["customer_id"], doc.get("target_branch_ids", []), doc.get("target_device_ids", []))
@@ -1332,6 +1463,7 @@ async def broadcast_announcement(aid: str, body: BroadcastIn, user: dict = Depen
         await scoped_db().announcements.update_one({"id": aid}, {"$set": {
             "broadcast_id": body.request_id, "broadcast_at": now_iso()}})
         doc = await scoped_db().announcements.find_one({"id": aid}, {"_id": 0})
+    await operations.capture_targets(globals(), doc)
     return {"queued": True, "broadcast_id": doc["broadcast_id"], "broadcast_at": doc["broadcast_at"],
             "catchup_seconds": broadcast_engine.CATCHUP_SECONDS}
 
@@ -1342,6 +1474,7 @@ async def list_announcements(customer_id: Optional[str] = None, user: dict = Dep
 
 @api_router.post("/announcements", status_code=201)
 @relationship_write(globals(), "announcements")
+@audited(globals(), "announcements")
 async def create_announcement(body: AnnouncementIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
     await verify_target_refs(user, cid, body.target_branch_ids, body.target_device_ids)
@@ -1351,6 +1484,7 @@ async def create_announcement(body: AnnouncementIn, user: dict = Depends(get_cur
     return doc
 
 @api_router.post("/announcements/{aid}/audio")
+@audited(globals(), "announcements", "aid")
 async def upload_announcement_audio(aid: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
     old_files = await scoped_db().files.find(
@@ -1376,18 +1510,21 @@ async def upload_announcement_audio(aid: str, file: UploadFile = File(...), user
         # new file unless a fresh read confirms the announcement does not use it.
         try:
             current = await scoped_db().announcements.find_one({"id": aid}, {"_id": 0, "storage_path": 1})
-            if not current or current.get("storage_path") != meta["storage_path"]:
+            if current and current.get("storage_path") == meta["storage_path"]:
+                operations.confirm_write()  # Unique upload path proves this write was applied.
+            else:
                 await scoped_db().files.update_many(
                     {"owner_type": "announcement", "owner_id": aid, "storage_path": meta["storage_path"]},
                     {"$set": {"is_deleted": True}},
                 )
         except Exception:
-            logging.getLogger(__name__).exception("Failed to clean up announcement replacement")
+            logging.getLogger(__name__).error("Failed to clean up announcement replacement")
         raise
     return await scoped_db().announcements.find_one({"id": aid}, {"_id": 0})
 
 @api_router.patch("/announcements/{aid}")
 @relationship_write(globals(), "announcements", "aid")
+@audited(globals(), "announcements", "aid")
 async def update_announcement(aid: str, body: AnnouncementUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
     upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
@@ -1398,6 +1535,7 @@ async def update_announcement(aid: str, body: AnnouncementUpdateIn, user: dict =
 
 @api_router.delete("/announcements/{aid}")
 @relationship_write(globals(), "announcements", "aid")
+@audited(globals(), "announcements", "aid")
 async def delete_announcement(aid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("announcements", aid, user)
     await scoped_db().files.update_many({"owner_type": "announcement", "owner_id": aid, "customer_id": doc["customer_id"]}, {"$set": {"is_deleted": True}})
@@ -1428,6 +1566,7 @@ async def run_storage_gc(*, execute=False, provider_delete_confirmed=False, now=
 
 @api_router.post("/schedules", status_code=201)
 @relationship_write(globals(), "schedules")
+@audited(globals(), "schedules")
 async def create_schedule(body: ScheduleIn, user: dict = Depends(get_current_user)):
     try:
         validate_schedule_timing(body.model_dump())
@@ -1443,6 +1582,7 @@ async def create_schedule(body: ScheduleIn, user: dict = Depends(get_current_use
 
 @api_router.patch("/schedules/{sid}")
 @relationship_write(globals(), "schedules", "sid")
+@audited(globals(), "schedules", "sid")
 async def update_schedule(sid: str, body: ScheduleUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("schedules", sid, user)
     upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
@@ -1460,6 +1600,7 @@ async def update_schedule(sid: str, body: ScheduleUpdateIn, user: dict = Depends
 
 @api_router.delete("/schedules/{sid}")
 @relationship_write(globals(), "schedules", "sid")
+@audited(globals(), "schedules", "sid")
 async def delete_schedule(sid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("schedules", sid, user)
     await scoped_db().schedules.delete_one({"id": doc["id"]})
@@ -1537,6 +1678,8 @@ async def stream_owner_file(collection: str, doc_id: str, owner_type: str, princ
     if not frec:
         raise HTTPException(status_code=404, detail="Ses dosyası bulunamadı")
     data, ct = await run_in_threadpool(get_object, doc["storage_path"])
+    if owner_type == "track" and isinstance(data, ObjectStream):
+        data.deadline = time.monotonic() + 900
     async def chunks():
         try:
             async for chunk in iterate_in_threadpool(data):
@@ -1600,8 +1743,6 @@ async def player_heartbeat(request: Request, device: dict = Depends(get_device_b
         **body,
     }})
     return {"ok": True, "server_time": now_iso(), "track_metadata": names}
-
-
 
 @api_router.get("/player/config")
 async def player_config(device: dict = Depends(get_device_by_key)):
@@ -1696,8 +1837,9 @@ async def due_announcements(device, instant=None, exclude_claimed=True, announce
             "expires_at": window[1].isoformat(), "stream_url": "/api/audio/announcement/" + announcement["id"], "has_file": True})
     if events and exclude_claimed:
         keys = [delivery_key(device["id"], e["event_id"]) for e in events]
-        claimed = await database.broadcast_deliveries.find({"_id": {"$in": keys}}, {"_id": 1, "status": 1}).to_list(None)
-        keys = {d["_id"] for d in claimed if d.get("status") not in ("prepared", "retryable")}
+        claimed = await database.broadcast_deliveries.find({"_id": {"$in": keys}}, {"_id": 1, "status": 1, "retry_after": 1}).to_list(None)
+        keys = {d["_id"] for d in claimed if d.get("status") not in ("prepared", "retryable") or (
+            operations.instant(d.get("retry_after")) and operations.instant(d["retry_after"]) > now)}
         events = [e for e in events if delivery_key(device["id"], e["event_id"]) not in keys]
     ordered = sorted(events, key=lambda e: (-e["priority"], e["starts_at"], e["event_id"]))
     unique = {}
@@ -1804,6 +1946,7 @@ async def seed():
     await ensure_query_index(db.storage_gc, "storage_path", "gc_path")
     await ensure_query_index(db.broadcast_deliveries, [("customer_id", 1), ("device_id", 1)], "tenant_delivery_device")
     await db.broadcast_deliveries.create_index("expires_at", expireAfterSeconds=0, name="delivery_expiry")
+    await operations.ensure_indexes(globals())
     await ensure_query_index(db.emergency_requests, [("device_id", 1), ("month", 1), ("status", 1), ("hold_until", 1)], "device_month_holds")
     await ensure_query_index(db.emergency_requests, [("customer_id", 1), ("device_id", 1)], "tenant_emergency_requests")
     await ensure_query_index(db.emergency_months, [("customer_id", 1), ("device_id", 1)], "tenant_emergency_months")
@@ -1976,6 +2119,7 @@ from player_controls import install as install_player_controls
 install_player_controls(globals(), api_router)
 from music_controls import install as install_music_controls
 install_music_controls(globals(), api_router)
+operations.install(globals(), api_router)
 app.include_router(api_router)
 
 app.add_middleware(UploadLimitMiddleware)

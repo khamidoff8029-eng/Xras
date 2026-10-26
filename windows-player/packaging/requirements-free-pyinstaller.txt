@@ -1,0 +1,7 @@
+# Experimental TEST only; upstream does not officially support Windows 7.
+pyinstaller==5.13.2
+pyinstaller-hooks-contrib==2023.10
+altgraph==0.17.4
+pefile==2023.2.7
+pywin32-ctypes==0.2.2
+setuptools==69.5.1

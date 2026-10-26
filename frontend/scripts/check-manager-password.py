@@ -28,7 +28,7 @@ try:
         browser = playwright.chromium.launch(channel='msedge', headless=True)
         try:
             context = browser.new_context()
-            context.add_init_script('localStorage.setItem("xras_auth",' + json.dumps(json.dumps({
+            context.add_init_script('sessionStorage.setItem("xras_auth",' + json.dumps(json.dumps({
                 'token': 'synthetic', 'user': {'id': 'admin', 'role': 'xras', 'name': 'Synthetic Admin'}})) + ');')
             page = context.new_page()
             errors, writes = [], []

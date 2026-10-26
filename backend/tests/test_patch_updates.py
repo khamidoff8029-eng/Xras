@@ -43,6 +43,7 @@ class PatchUpdateTests(unittest.TestCase):
                     "date": "2026-10-06", "days": ["Sal"], "branch_id": "branch",
                     "current_playlist_id": "playlist", "volume": 80, "activated": True}
         self.db = MagicMock()
+        self.db.audit_events = Database().audit_events
         # PATCH shape tests use a local session simulation; atomicity/races have
         # independent rollback and opt-in real replica-set suites.
         self.db.client = Database(transactions=True).client

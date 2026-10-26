@@ -1,5 +1,3 @@
-import MusicControl from "../components/MusicControl";
-import { usePolling } from "../hooks/usePolling";
 import { useEffect, useState } from "react";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -13,6 +11,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/
 import { Search, RefreshCw, Volume2, Wifi, WifiOff, Pencil, Trash2, Plus, KeyRound, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
+import { useDevicePolling } from "../hooks/useDevicePolling";
+import MusicControl from "../components/MusicControl";
 
 const textValue = (value) => typeof value === "string" ? value : "";
 const fmtSeen = (iso) => (typeof iso === "string" && Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" }) : "—");
@@ -29,7 +29,7 @@ export default function Devices() {
   const [newKey, setNewKey] = useState(null);
   const [emergencyDlg, setEmergencyDlg] = useState({ open: false, data: {} });
 
-  const live = usePolling(async (signal) => (await getList("/devices", { signal })).data, token, 10000);
+  const live = useDevicePolling(token);
   const load = live.refresh;
   useEffect(() => { if (live.data) setDevices(live.data); }, [live.data]);
   useEffect(() => {
@@ -37,6 +37,7 @@ export default function Devices() {
     getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e)));
     if (isAdmin) getList("/customers").then((r) => setCustomers(r.data)).catch((e) => toast.error(errMsg(e)));
   }, [isAdmin]);
+
   const openEmergency = async (device) => {
     try {
       const response = await api.get(`/devices/${device.id}/emergency`);
@@ -136,7 +137,7 @@ export default function Devices() {
 
   return (
     <div className="space-y-6">
-      {live.error && <p role="alert" className="text-sm text-rose-700">{live.error}</p>}
+      {live.error && <p role="alert" className="text-sm text-rose-700" data-testid="devices-connection-error">{live.error}</p>}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Windows Oyuncuları</h1>

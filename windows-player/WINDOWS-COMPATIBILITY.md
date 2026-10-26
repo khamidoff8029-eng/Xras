@@ -1,5 +1,11 @@
 # XRAS Windows 7 / 10 / 11 compatibility audit
 
+2026-10-23 experimental update: a free PyInstaller 5.13.2/Python 3.8.10 TEST
+build has now been produced for x86/x64, separately from the approved importer.
+This does not certify Windows 7 or runtime security maintenance. See
+[free legacy TEST evidence](FREE-LEGACY-WIN7-TEST.md); older packaging statements
+below describe the approved distribution gate, not a technical ban on experiments.
+
 Audit date: 2026-10-07. Minimum design target: **Windows 7 SP1**, x86/x64.
 Actual audit/test host: Windows 11 build 26200, CPython 3.12.10 x64,
 OpenSSL 3.0.16. **No Windows 7 machine or Python 3.8 runtime was tested.**
@@ -120,17 +126,19 @@ signed packages. Do not copy random Windows 10 DLLs or API-set shims to Windows 
 Include Tcl/Tk data, _tkinter, _ssl/OpenSSL, trust policy and runtime inventory.
 Python embeddable ZIP alone does not provide the full Tkinter deployment.
 
-PyInstaller 5.13.2 is a historical **candidate to investigate**, not an installed
-or validated pin: its requirements page specifies Windows 8+ for running the
-builder, so a Win7-targeted bootloader/package still needs separate validation.
-Python/bootloader/compiler dependencies must be frozen with hashes after choosing
-and testing a maintained distribution. No packager requirements were added.
+Packaging update 2026-10-10: PyInstaller 4.x/5.x is rejected for Windows 7;
+the upstream requirements do not officially support this target. The legacy
+profile now prepares allowlisted input for Nuitka Commercial's documented
+legacy container and validates imported output. Vendor build access, runtime
+security approval and real Windows 7 SP1 acceptance are still required.
+The modern profile remains separate. See packaging/README.md for commands.
+[Nuitka legacy support](https://nuitka.net/doc/commercial/legacy-windows-support.html).
 [PyInstaller 5.13.2 requirements](https://pyinstaller.org/en/v5.13.2/requirements.html).
 
 Use windowless entrypoint, supportedOS/compatible DPI manifest and code-signing
 appropriate for Win7 SHA-2 servicing. Frozen startup must launch the actual EXE,
-not current `pythonw.exe + player.py`; desktop.startup_command will need a tested
-frozen branch at that stage. Preserve per-user DPAPI storage outside Program Files
+not current `pythonw.exe + player.py`; desktop.startup_command has a tested
+frozen branch, also normalized by the Nuitka entrypoint. Preserve per-user DPAPI storage outside Program Files
 and credentials across upgrades. Start with an inspectable onedir artifact;
 test clean offline Win7 SP1 images as well as Windows 10/11 before installer release.
 

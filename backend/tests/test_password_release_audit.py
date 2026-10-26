@@ -18,9 +18,17 @@ class PasswordAuditFailureTests(password_tests.ManagerPasswordTests):
         self.assertEqual((await self.http.get('/api/auth/me', headers=self.manager)).status_code, 401)
 
     async def test_plain_profile_edit_does_not_reset_password_or_emit_password_audit(self):
+        before = await self.database.users.find_one({'id': 'manager'})
         response = await self.http.patch('/api/users/manager', headers=self.admin, json={'name': 'Changed'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(await self.database.audit_events.count_documents({}), 0)
+        self.assertEqual(await self.database.audit_events.count_documents({'action': 'reset_manager_password'}), 0)
+        events = await self.database.audit_events.find({'action': 'update_user'}).to_list(None)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['outcome'], 'success')
+        self.assertEqual(events[0]['resource_id'], 'manager')
+        after = await self.database.users.find_one({'id': 'manager'})
+        self.assertEqual(after['password_hash'], before['password_hash'])
+        self.assertEqual(after.get('token_version'), before.get('token_version'))
         self.assertEqual((await self.http.get('/api/auth/me', headers=self.manager)).status_code, 200)
 
 

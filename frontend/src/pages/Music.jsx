@@ -19,14 +19,35 @@ export default function Music() {
   const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
   const [trackDlg, setTrackDlg] = useState(false);
   const [editTrack, setEditTrack] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(null);
 
   const detectFile = async (file) => {
-    const fallback = { title: file.name.replace(/\.[^.]*$/, "").replace(/_+/g, " ").trim().slice(0, 120) || "İsimsiz parça", artist: "", album: "" };
-    const body = new FormData();
-    body.append("file", file);
-    try { return { ...fallback, ...(await api.post("/tracks/metadata", body)).data }; }
-    catch { toast.message("Otomatik bilgiler okunamadı. Başlığı ve diğer bilgileri elle düzenleyebilirsiniz."); return fallback; }
+  const fallback = {
+    title: file.name.replace(/\.[^.]*$/, "").replace(/_+/g, " ").trim().slice(0, 120) || "İsimsiz parça",
+    artist: "",
+    album: "",
   };
+
+  if (file.size > 500 * 1024 * 1024) {
+    toast.error("Müzik dosyası 500 MiB sınırını aşıyor.");
+    return fallback;
+  }
+
+  if (file.size > 25 * 1024 * 1024) {
+    toast.message("Büyük dosya seçildi. Boş bıraktığınız bilgiler yükleme sırasında dosyadan okunacak.");
+    return { ...fallback, title: "" };
+  }
+
+  const body = new FormData();
+  body.append("file", file);
+
+  try {
+    return { ...fallback, ...(await api.post("/tracks/metadata", body)).data };
+  } catch {
+    toast.message("Otomatik bilgiler okunamadı. Başlığı elle düzenleyebilirsiniz.");
+    return fallback;
+  }
+};
 
   const load = useCallback(() => getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e))), []);
   useEffect(() => {
@@ -80,14 +101,22 @@ export default function Music() {
         throw new Error("Lütfen bir müşteri seçin.");
       }
       if (form.audio_file) {
+        if (form.audio_file.size > 500 * 1024 * 1024) {
+          throw new Error("Müzik dosyası 500 MiB sınırını aşıyor.");
+        }
+        setUploadProgress(0);
         const fd = new FormData();
         fd.append("file", form.audio_file);
         fd.append("title", form.title || "");
-        fd.append("artist", form.artist || "");
-        fd.append("album", form.album || "");
+        const large = form.audio_file.size > 25 * 1024 * 1024;
+        if (!large || form.artist?.trim()) fd.append("artist", form.artist || "");
+        if (!large || form.album?.trim()) fd.append("album", form.album || "");
         fd.append("duration", form.duration || "0:00");
         if (isAdmin) fd.append("customer_id", form.customer_id);
-        await api.post("/tracks/upload", fd);
+        await api.post("/tracks/upload", fd, { timeout: 900000,
+          onUploadProgress: event => setUploadProgress(event.total
+            ? Math.min(100, Math.round(event.loaded * 100 / event.total)) : 0),
+        });
       } else {
         await api.post("/tracks", {
           title: form.title, artist: form.artist || "", album: form.album || "", duration: form.duration || "0:00",
@@ -98,6 +127,8 @@ export default function Music() {
       await getList("/tracks").then((r) => setTracks(r.data)).catch((e) => toast.error(errMsg(e)));
     } catch (e) {
       throw e;
+    } finally {
+      setUploadProgress(null);
     }
   };
 
@@ -315,12 +346,16 @@ export default function Music() {
           { key: "artist", label: "Sanatçı" },
           { key: "album", label: "Albüm" },
           { key: "duration", label: "Süre", placeholder: "3:45" },
-          { key: "audio_file", label: "Ses Dosyası (MP3, WAV, M4A — maks 25MB)", type: "file", onFileSelect: detectFile },
+          { key: "audio_file", label: "Ses Dosyası (MP3, WAV, M4A, OGG, AAC — maks 500 MiB)", type: "file", onFileSelect: detectFile },
         ]}
         initial={{}}
         onSubmit={submitTrack}
         testid="track-form-dialog"
-      />
+      >
+        {uploadProgress !== null && <p role="status" data-testid="track-upload-progress" className="text-sm">
+          {uploadProgress < 100 ? `Dosya gönderiliyor: %${uploadProgress}` : "Dosya gönderildi; sunucu doğrulaması ve kayıt bekleniyor."}
+        </p>}
+      </FormDialog>
       <FormDialog open={!!editTrack} onOpenChange={(open) => { if (!open) setEditTrack(null); }}
         title="Parça Bilgilerini Düzenle" initial={editTrack || {}}
         fields={[{ key: "title", label: "Parça Adı" }, { key: "artist", label: "Sanatçı" }, { key: "album", label: "Albüm" }]}

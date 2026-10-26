@@ -9,11 +9,25 @@ import uuid
 import hashlib
 import json
 import re
+import math
 from pathlib import Path
 import shutil
 from time import monotonic as lease_clock
 
 from errors import PlayerError
+
+
+def track_duration_label(track):
+    """Catalog duration only; never invent an elapsed position."""
+    seconds = track.get("duration_seconds")
+    if type(seconds) in (int, float) and 0 < seconds <= 31 * 86400 and math.isfinite(seconds):
+        seconds = int(seconds)
+        return ("%d:%02d:%02d" % (seconds // 3600, seconds // 60 % 60, seconds % 60)
+                if seconds >= 3600 else "%d:%02d" % (seconds // 60, seconds % 60))
+    label = track.get("duration")
+    if isinstance(label, str) and re.fullmatch(r"(?:[0-9]{1,3}:)?[0-9]{1,2}:[0-5][0-9]", label) and any(c in "123456789" for c in label):
+        return label
+    return "—"
 
 
 class PlaybackStop(threading.Event):
@@ -35,6 +49,7 @@ class PlaybackStop(threading.Event):
         self.track_id = None
         self.track_title = None
         self.track_artist = None
+        self.track_duration = "—"
         self.next_track_title = None
         self.next_track_id = None
         self.active_playlist_name = None
@@ -48,6 +63,7 @@ class PlaybackStop(threading.Event):
             if self.navigation_waiting:
                 self.navigation_result = "applied"
                 self.navigation_waiting = False
+            self.track_duration = track_duration_label(track)
             self.track_artist = str(track.get("artist") or "")[:120]
             value = track.get("id")
             self.track_id = value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) else None
@@ -396,7 +412,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                                 shutil.copyfile(cached, path)
                             else:
                                 path = client.download_track(track, directory, stop)
-                                if not stop.is_set():
+                                if not stop.is_set() and path.stat().st_size <= 100 * 1024 * 1024:
                                     cache_folder = Path(directory) / "cache"
                                     cache_folder.mkdir(exist_ok=True)
                                     cached = cache_folder / (cache_key + path.suffix)
@@ -418,7 +434,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                             if isinstance(stop, PlaybackStop): stop.set_track(track)
                             report("playing", track.get("id"), volume)
                             emit("track", {"title": str(track.get("title") or "İsimsiz parça"),
-                                           "artist": str(track.get("artist") or "Sanatçı bilgisi yok")})
+                                           "artist": str(track.get("artist") or "Sanatçı bilgisi yok"), "duration": track_duration_label(track)})
                             emit("music", "Çalıyor: " + str(track.get("title") or track["id"]))
                             checked = time.monotonic()
                             while not stop.is_set() and engine.playing():

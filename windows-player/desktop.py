@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from errors import PlayerError
-from release import TEST_BUILD
+from release import TEST_BUILD, PILOT_BUILD
 
 
 def startup_command(executable=None, script=None):
@@ -24,7 +24,7 @@ def startup_command(executable=None, script=None):
 
 class AutoStart:
     KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    NAME = "XRASWindowsPlayer.Package8.Test" if TEST_BUILD else "XRASWindowsPlayer"
+    NAME = "XRASWindowsPlayer.Pilot014.Test" if PILOT_BUILD else "XRASWindowsPlayer.Package8.Test" if TEST_BUILD else "XRASWindowsPlayer"
 
     def __init__(self, registry=None):
         if registry is None:
@@ -56,7 +56,7 @@ class AutoStart:
 class SingleInstance:
     """Session-local mutex; a second launch requests the first window to open."""
     def __init__(self, kernel=None, name=None):
-        name = name or (r"Local\XRASWindowsPlayer.Package8.Test" if TEST_BUILD else r"Local\XRASWindowsPlayer.Stage3")
+        name = name or (r"Local\XRASWindowsPlayer.Pilot014.Test" if PILOT_BUILD else r"Local\XRASWindowsPlayer.Package8.Test" if TEST_BUILD else r"Local\XRASWindowsPlayer.Stage3")
         self.kernel = kernel or ctypes.WinDLL("kernel32", use_last_error=True)
         k = self.kernel
         k.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]

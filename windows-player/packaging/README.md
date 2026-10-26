@@ -1,141 +1,135 @@
-# XRAS Player kurulumunu üretme
+# XRAS Player 0.13.0 dağıtımı
 
-Son kabul edilen test artifact'i:
-`../../dist/package8/modern-x64/0.8.0/test-release/XRASPlayer-Setup-0.8.0-modern-x64.exe`.
-Bu dosya **imzasız test paketidir**, yayınlanmış production güncellemesi değildir.
-`0.8.0` altındaki diğer build denemelerini dağıtmayın.
+Ücretsiz deneysel Win7 araştırması ve gerçek x64/x86 TEST dosyaları artık
+hazır: [ücretsiz legacy TEST raporu ve fiziksel Win7 talimatı](../FREE-LEGACY-WIN7-TEST.md).
+PyInstaller 5.13.2 ile ayrı `legacy-experimental` çıktı üretildi; bu yol ticari
+lisans gerektirmez. Win7'de çalıştığı veya güvenli production desteği doğrulanmadı.
+Aşağıdaki ticari importer koşulları onaylı dağıtım yoluna aittir; ücretsiz TEST
+paketi üretiminin teknik olarak imkânsız olduğu anlamına gelmez.
 
-## Profiller
+Güncel düzeltme/kabul sonuçları: [23 Ekim kurulum düzeltme raporu](../UNIVERSAL-INSTALLATION-REPAIR.md).
+Modern x64 ve izole x86 TEST kurulumları Windows 11 üzerinde kabulü geçti.
+Modern x86 ortamı `.cache/modern-x86-3149/build/Scripts/python.exe` konumunda
+hazırdır. Bu sonuçlar eski Windows veya gerçek Windows 10 x86 kabulü değildir.
+Paketleyici Tk/Tcl initialization ve bundle kitaplıklarını kontrol eder; testler
+normal Windows kullanıcı erişimiyle çalıştırılmalıdır. Ham günlük ve gerçek
+exit code için `run_tests.py --output <yeni-kanit-dizini>` kullanılır.
 
-Paket 9 doğrulaması: PyInstaller 5.13.2'nin [resmi gereksinimleri](https://pyinstaller.org/en/v5.13.2/requirements.html)
-Windows 8 ve üzerini belirtir. Aşağıdaki legacy profil yalnız deneysel adaydır;
-mevcut pinler Windows 7 için desteklenmiş bir build zinciri oluşturmaz.
-Win7 üzerinde bootloader/UCRT/bağımlılık doğrulaması ve uygun toolchain seçimi
-tamamlanmadan legacy çıktı üretim kabulü veya ticari uyumluluk iddiası yapılamaz.
+23 Ekim 2026 evrensel kurulum hazırlığı: Windows 7 SP1/8/8.1/10 x86/x64 ve
+Windows 11 x64 hedeflenir. Dört bileşenli TEST assembler `universal.py` ve
+gerçek test sonuçları/engeller için [evrensel kurulum raporu](../UNIVERSAL-INSTALLATION-REPORT.md).
+Önceki profil açıklamaları doğrulanmış OS destek sertifikası değildir.
 
-| Profil | Build ortamı | Packager | Installer minimum OS |
-|---|---|---|---|
-| modern | Windows 10/11, Python >=3.12; yerel referans 3.12.10 x64 | PyInstaller 6.22.3 | Windows 10 |
-| legacy candidate | Windows 7 SP1, CPython 3.8.10 x86 veya x64 | PyInstaller 5.13.2 | Windows 7 SP1 |
+## Ayrı paketleme profilleri
 
-Legacy runtime ve tooling EOL/unsupported sınırı taşır. Legacy çıktısı bu
-ortamda üretilmedi ve Windows 7 desteği saha testleriyle sertifikalanmadı.
-Modern build Windows 7'de çalıştırılamaz; yanlış profil build script'inde reddedilir.
-Python mimarisi EXE mimarisini belirler; x86/x64 ayrı build gerektirir. ARM64
-kurulumları bu pakette desteklenmez. Windows 10/11 Python kurulumu düşürülmez.
-Onaylı güncel güvenlik yamalı modern runtime ile yeni üretim build'i yapılmalıdır.
+| Profil | Yöntem | Durum |
+|---|---|---|
+| Windows 7 SP1 x86/x64 | Nuitka Commercial, sağlayıcının legacy container/toolchain'i; Python 3.8 uyumlu kaynak | Girdi hazırlama ve çıktı doğrulama hazır; lisanslı ortam ve gerçek cihaz kabulü gerekli |
+| Windows 10/11 x86/x64 | Ayrı Python >=3.12 ortamı, PyInstaller 6.22.3 + Inno Setup | x64 imzasız TEST kurulumu yerelde üretilebilir; x86 için x86 Python gerekir |
 
-Build bağımlılıklarını uygulama runtime'ından ayrı bir venv'e kurun:
+PyInstaller 4.x/5.x Windows 7 için resmi destek sağlamaz. Eski legacy pinleri
+kaldırıldı; modern EXE Windows 7 paketi olarak etiketlenemez.
+[PyInstaller resmi gereksinimleri](https://pyinstaller.org/en/v4.10/requirements.html),
+[Nuitka resmi legacy desteği](https://nuitka.net/doc/commercial/legacy-windows-support.html).
+Nuitka'nın ücretsiz/güncel genel derlemesi legacy container'ın yerine kabul edilmez.
 
-```powershell
-# Proje kökünden, modern build örneği:
-backend/.venv/Scripts/python.exe -m venv .cache/package8-build
-.cache/package8-build/Scripts/python.exe -m pip install -r windows-player/packaging/requirements-modern.txt
-.cache/package8-build/Scripts/python.exe -B windows-player/packaging/build.py --profile modern --iscc <ISCC.exe>
-```
+Python 3.8 upstream EOL'dir. Ticari legacy build erişimi tek başına runtime güvenlik
+bakımını kanıtlamaz: sağlayıcıyla Python/OpenSSL güvenlik yamaları, CA güncellemeleri,
+DLL/VC runtime gereksinimleri ve imza zinciri ayrıca doğrulanmalıdır.
+Bu bilgisayarda gerçek Windows 7 SP1 ve Windows 10 kabulü yapılmadı.
 
-`build.py` uygulama kaynaklarını açık allowlist ile geçici dizine kopyalar;
-dotenv, backend, müşteri ayarları, DPAPI kayıtları ve test verileri kopyalanmaz.
-Windowed onedir EXE, Python DLL, stdlib, Tk, SSL/OpenSSL ve ilgili runtime
-bağımlılıkları Inno Setup içine girer. Kullanıcıya Python veya tek tek kaynak
-dosyaları kurdurulmaz. System.Speech/PowerShell ve seçilen dil sesi OS bileşenidir.
-Build kimliği, hash'ler ve host bilgisi `build-manifest.json` içindedir.
-Yeni build dizini oluşturulur; mevcut artifact'ler silinmez/üzerine yazılmaz.
+## Yerel üretim
 
-Inno Setup 6.7.3 yerel kabulde kullanıldı. Resmi installer'ın Windows imzası
-`Valid`, yayıncısı `Pyrsys B.V.` olarak doğrulandı. Ticari kullanım için sağlayıcının
-lisans koşullarını inceleyin: https://jrsoftware.org/isdl.php
-
-## Kurulum ve kaldırma
-
-Kurulum mevcut kullanıcı hesabına yapılır; varsayılan konum
-`%LOCALAPPDATA%\Programs\XRAS Player` (test paketinde `XRAS Player (Test)`).
-Admin hesabına geçiş zorunlu değildir. Başlat menüsü kısayolu, isteğe bağlı
-masaüstü kısayolu ve varsayılan seçili oturum açılışı başlangıcı vardır.
-Otomatik başlangıç `XRASPlayer.exe --background` çağırır; kayıtlı eşleştirme
-varsa tepsiye gizlenir, ilk eşleştirmede ekran görünür. Bu interaktif kullanıcı
-uygulamasıdır; oturum açılmadan çalışan Windows servisi değildir.
-
-İlk ekranda HTTPS backend ve panelden verilen cihaz anahtarı girilir. Backend
-cihaz/müşteri/şube kapsamını doğrular; başarılı doğrulamadan sonra DPAPI ayarı
-kaydedilir ve oynatma başlar. Yanlış/iptal edilmiş/pasif kapsam engellenir.
-Müşteri, şube ve cihaz isimleri doğrulanmış config'den gösterilir. Eski backend
-isim alanlarını paylaşmıyorsa mevcut müzik protokolü korunur.
-
-Çalışan Player varken kurulum/kaldırma AppMutex ile engellenir. Gerçek Çıkış'ı
-kullanın; X yalnız tepsiye gizler. Kaldırma, kurulumun kaydettiği dosyaları ve
-aynı EXE'ye işaret eden kendi autostart değerini temizler. DPAPI ayarları ve ACK
-günlüğü yeniden kurulum için korunur. Veri silmek isteyen yönetici bunu ayrı,
-bilinçli işlem olarak yapmalıdır; uninstaller toplu AppData silmez.
-Farklı architecture/install mode arasında geçişte önce eski kurulumu kaldırın.
-
-Varsayılan build **TEST kimliği** kullanır: ayrı AppId, autostart, mutex ve
-`%LOCALAPPDATA%\XRASPlayerTest` ayar alanı. Mevcut Player ile eşleşmez. Production
-kimliği yalnız `--production` ile üretilir; bu seçenek dijital imza atmaz.
-
-## Güncelleme güvenliği
-
-Player sürümü `release.py` içindeki 0.8.0'dır; EXE dosya sürümü ve heartbeat
-bunu kullanır. Ayarlar > Güncelleme kontrolü, eşleştirilmiş backend'in Device Key
-korumalı `/api/player/releases` katalogunu okur. Catalog varsayılan boş gelir.
-OS/runtime kanalı, mimari ve daha yüksek semver seçilir. Otomatik download,
-kurulum veya EXE çalıştırma yoktur. Catalog kontrolü dosya imzası kontrolü değildir.
-
-Production yayın işlemi: uygulama EXE'sini kurumun Authenticode sertifikasıyla
-imzalayın; imzalı payload ile installer oluşturun; installer'ı ve gerekiyorsa
-uninstaller'ı imzalayıp timestamp ekleyin. Son installer'ın SHA256 ve doğrulanmış
-yayıncı sertifikası thumbprint'ini public release kataloguna girin. Sertifika
-özel anahtarı/token/parola repo veya pakete yazılmaz. İmza sertifikası bu görevde
-sağlanmadığı için imzalama/publishing yapılmadı.
-
-Catalog kaydı biçimi (değerleri gerçek imzalı dosyadan doldurun):
-
-```json
-{
-  "protocol": 1,
-  "releases": [{
-    "version": "0.9.0",
-    "channel": "modern",
-    "architecture": "x64",
-    "url": "https://your-approved-host/player-setup.exe",
-    "sha256": "<64 hexadecimal characters>",
-    "signer_thumbprint": "<40 hexadecimal characters>"
-  }]
-}
-```
-
-Şablon placeholder'ları geçerli katalog değildir. `backend/player_releases.json`
-operator tarafından yönetilir; schema yanlışsa endpoint 503 döner. Deployment
-bu JSON dosyasını da içermelidir. Güncelleme helper'ı manuel alınmış installer'ı
-kimliği HTTPS backend'den edinerek doğrular:
+Proje kökünden; mevcut sistem Python'u düşürülmez:
 
 ```powershell
-XRASPlayer.exe --verify-update C:\path\XRASPlayer-Setup.exe
+.cache/package8-build/Scripts/python.exe -B windows-player/packaging/build.py --profile modern --iscc .cache/package8-tools/inno/ISCC.exe --build-id test-new
+backend/.venv/Scripts/python.exe -B windows-player/packaging/build.py --profile legacy --prepare-legacy --architecture x86 --build-id vendor-new
+backend/.venv/Scripts/python.exe -B windows-player/packaging/build.py --profile legacy --prepare-legacy --architecture x64 --build-id vendor-new
 ```
 
-Bu komut önce mevcut eşleştirmeyi tekrar doğrular, yeni sürüm/mimari/kanalı seçer,
-SHA256, Windows Authenticode `Valid` durumu ve beklenen public signer thumbprint
-eşleşmesini ister. Başarılı durumda bile EXE'yi çalıştırmaz. Güncelleme ile
-beraber gelen bağımsız JSON bir güven kaynağı sayılmaz. Catalog HTTPS üzerinden
-merkezden gelmelidir; hash tek başına yayıncı kimliği kanıtı değildir.
+Private legacy girdileri .cache/player-legacy-input/0.13.0 altında kalır; müşteriye
+ve Git'e gönderilmez. Sağlayıcının lisanslı container talimatlarını kullanın;
+burada bilinmeyen image adı veya lisans anahtarı uydurulmaz. Her mimari ayrı derlenir.
+Standalone çıktı XRASPlayer/XRASPlayer.exe olmalı; Tk, SSL, DLL ve kaynak gereksinimleri
+sağlayıcı ortamında çözümlenmeli, bootstrap.py giriş noktası kullanılmalıdır.
+Nuitka derlenmiş giriş noktası mevcut frozen autostart davranışına uyarlanmıştır.
 
-PyInstaller uygulama bytecode'unu paketler. **Tam tersine mühendislik koruması
-sağlamaz**; bytecode/arşiv çıkarılabilir. Güvenlik backend yetkilendirmesine,
-TLS ve DPAPI'ye dayanır; gömülü bir gizli anahtara dayanmaz.
+Sağlayıcı çıktısının yanına legacy-build.json operatör kanıtı ekleyin:
+- schema: 1; builder: nuitka-commercial-legacy; target_windows: 7sp1
+- version, architecture, test_build, source_sha256: build-input.json ile aynı
+- python: gerçek 3.8.x runtime; container_digest: gerçek sha256 container kimliği
+- files: XRASPlayer altındaki göreli dosya yolları ve SHA-256 değerleri
 
-## Testler
+Container kaynağını/lisansını ve build raporunu ayrıca sağlayıcıyla doğrulayın.
+Bu JSON bir sağlayıcı imzası veya Windows 7 PASS belgesi değildir. Kaynak hash'i,
+payload hash'leri, x86/x64 ve minimum PE subsystem sürümü importer tarafından
+kontrol edilir; import edilen API'lerin gerçek Win7 uyumluluğu cihazda doğrulanır.
+`build.py --profile legacy --legacy-build <vendor-output> --iscc <ISCC.exe>`
+çıktıyı TEST kimliğiyle paketler. Dizinler üzerine yazılmaz.
+
+## Üretim imzası ve sürüm kataloğu
+
+Varsayılan TEST paketinde ayrı AppId, mutex, HKCU Run ve DPAPI alanı vardır.
+Canlı Player'ın yerine geçmez. Sertifikasız --production reddedilir.
+Production için Windows certificate store/HSM'deki Authenticode sertifikası,
+Windows SDK SignTool ve sağlayıcının HTTPS RFC3161 timestamp adresi gerekir:
 
 ```powershell
-# Test kimliği taşıyan artifact için; production identity runner tarafından reddedilir:
-backend/.venv/Scripts/python.exe -B windows-player/packaging/check_installer.py <build-directory>
+<build-python> -B windows-player/packaging/build.py --profile modern --production --iscc <ISCC.exe> --signtool <signtool.exe> --signer-thumbprint <public-certificate-thumbprint> --timestamp-url <https-timestamp-url> --build-id release-new
+```
+
+Legacy üretimde ek olarak --legacy-build gerekir; vendor girdisini --production
+ile hazırlayın. Özel anahtar, PFX veya parola repo/payload/komuta yazılmaz.
+EXE önce imzalanır; Inno installer ve uninstaller'ı imzalar. SHA-256 ve RFC3161
+kullanılır; uygulama ve installer'ın Valid imzası ve beklenen yayıncısı doğrulanır.
+Win7 SHA-2/CA/VC runtime önkoşulları gerçek hedef imajda ayrıca test edilir.
+
+build-manifest.json sürüm, kaynak/payload/installer hash'leri ve build kimliğini
+kaydeder. Gerçek cihaz kabul raporu şu alanları içermelidir:
+version, source_sha256, architecture, installer_sha256, runtime_security_approved,
+tested_systems. Legacy için windows7_sp1:true; modern için windows10:true ve
+windows11:true gerekir. Bunlar operatörün gerçek test beyanıdır; otomatik yazılmaz.
+
+```powershell
+backend/.venv/Scripts/python.exe -B windows-player/packaging/catalog.py --build <build-directory> --url <public-installer-https-url> --acceptance <real-device-acceptance.json>
+```
+
+Sadece imzalı, değiştirilmemiş, production kimlikli ve kabul edilmiş paket için
+release-candidate.json oluşturur. Backend kataloguna yazmaz, hosting/deploy yapmaz.
+Onay sonrası kanal/mimari kayıtları backend/player_releases.json protocol:1
+kataloguna kontrollü birleştirilir; mevcut kayıtlar korunur. Katalog şu an değiştirilmedi.
+Player Device Key korumalı HTTPS katalogunu kullanır; SHA-256 + Authenticode Valid
++ beklenen yayıncı olmadan güncelleme dosyasına güvenmez. --verify-update dosyayı
+kontrol eder, otomatik indirme/kurulum/EXE çalıştırma yapmaz. HTTPS doğrulaması/TLS1.2
+minimumu korunur; yanındaki bağımsız JSON güven kaynağı değildir.
+
+## Kaynak ve veri koruması
+
+Derleme yalnız açık runtime allowlist'ini alır. .env, backend, kullanıcı ayarları,
+DPAPI, bağlantı dosyaları ve özel anahtarlar alınmaz. Payload içinde açık .py/.pyw,
+C/C++ kaynakları ve bilinen gizli dosyalar reddedilir. Build cache ve dist Git dışındadır.
+PyInstaller bytecode tersine mühendislikle çıkarılabilir; mutlak kod gizliliği iddiası
+ yoktur. Nuitka da mutlak tersine mühendislik koruması sağlamaz. Yetki TLS/backend/DPAPI'ye dayanır.
+
+## Kurulum ve kabul
+
+Kullanıcı başına kurulum, isteğe bağlı HKCU Run, XRASPlayer.exe --background korunur.
+Bu oturum açılışında başlayan uygulamadır; login öncesi servis değildir. Çalışan
+Player mutex'i kurulum/kaldırmayı engeller. Uninstall kendi exact startup kaydını
+kaldırır; DPAPI ve ACK günlüğünü silmez. Profil/mimari geçişinde eski kurulumu kontrollü kaldırın.
+
+```powershell
 # windows-player dizininde:
 ../backend/.venv/Scripts/python.exe -B -m unittest discover -s tests
+# proje kökünde, yalnız TEST kimlikli artifact:
+backend/.venv/Scripts/python.exe -B windows-player/packaging/check_installer.py <build-directory>
 ```
 
-Native installer runner, owned geçici dizine kurar; yalnız TEST registry
-değerlerini kullanır; PATH'ten Python'u çıkarır, EXE'yi yeniden başlatır,
-DPAPI/mutex/Tk/TLS/mute MCI, repair/reinstall/uninstall ve data retention'ı
-doğrular. Günlükler ve JSON sonuçları artifact dizininde tutulur. Gerçek reboot,
-logon/tray soak ve Python bulunmayan temiz OS kabulünü taklit etmiş sayılmaz.
-Windows 7 SP1/10/11 saha checklist'i `../WINDOWS-COMPATIBILITY.md` ve proje
-kökündeki `PRODUCTION-PACKAGE8.md` içindedir. Türkçe TTS gerçek cihaz kabulü bekler.
+Native runner yalnız owned geçici dizin/TEST registry kullanır; install, mutex,
+frozen launch, process restart, DPAPI, Tk/TLS/mute MCI, repair, uninstall ve retention
+kontrolleri yapar. Gerçek reboot, mağaza ağı, Türkçe TTS ve 24–48 saat soak yerine geçmez.
+Her OS/mimaride temiz cihazda HTTPS/sertifika, eşleştirme, müzik/playlist, hedefli anons
+ve completed ACK, uzaktan ses, internet kesintisi/yeniden bağlantı, reboot/autostart,
+kurulum/güncelleme/kaldırma ve 24–48 saat kullanım test edilir. Win7 PASS yalnız gerçek
+Windows 7 SP1 testi sonrası verilebilir.

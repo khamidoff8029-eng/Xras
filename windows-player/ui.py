@@ -81,9 +81,12 @@ class PlayerView:
         self.artist_label = self.label(body, textvariable=self.artist, fg=MUTED, font=("Segoe UI", 10), wraplength=340, height=1, width=1)
         self.artist_label.configure(anchor="w", justify="left")
         self.artist_label.grid(row=2, column=1, sticky="ew", pady=(3, 6))
+        self.duration = tk.StringVar(value="Süre: —")
+        self.label(body, textvariable=self.duration, fg=MUTED, font=("Segoe UI", 9)).grid(row=3, column=1, sticky="w")
         self.flow_label = self.label(body, "Yayın akışı otomatik olarak devam ediyor.", fg=MUTED,
                                     font=("Segoe UI", 8), anchor="w", justify="left", wraplength=330)
-        self.flow_label.grid(row=3, column=1, sticky="ew")
+        self.flow_label.configure(wraplength=180)
+        self.flow_label.grid(row=3, column=1, sticky="e", padx=(120, 0))
 
         volume_row = tk.Frame(body, bg=BACKGROUND)
         volume_row.grid(row=4, column=1, sticky="ew", pady=(14, 7))
@@ -333,6 +336,7 @@ class PlayerView:
             self.has_track = True
             self.title.set(self.compact(value["title"], 64))
             self.artist.set(self.compact(value["artist"], 42))
+            self.duration.set("Süre: " + value.get("duration", "—"))
         elif kind == "volume":
             # Read the current session value: an older queued event must not
             # overwrite a slider adjustment made after that event was emitted.
@@ -344,9 +348,11 @@ class PlayerView:
                 self.has_track = False
                 self.title.set("Henüz parça yok")
                 self.artist.set("")
+                self.duration.set("Süre: —")
 
     def reset(self):
         self.connected, self.has_track = False, False
         self.title.set("Henüz parça yok")
         self.artist.set("")
+        self.duration.set("Süre: —")
         self.slider.configure(state="disabled")

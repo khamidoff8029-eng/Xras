@@ -1,5 +1,6 @@
 """Built UI acceptance with synthetic accounts/API; blocks all external traffic."""
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
 import threading
@@ -64,7 +65,7 @@ def main():
                                 if state["reject"]:
                                     respond({"detail": "Önceki komutun sonucu bekleniyor"}, 409)
                                 else:
-                                    device["music_command"] = {"id": "command-" + str(len(writes)), **body, "status": "pending", "expires_at": "2099-01-01T00:00:00+00:00"}
+                                    device["music_command"] = {"id": "command-" + str(len(writes)), **body, "status": "pending", "expires_at": state["expires_at"]}
                                     respond(device["music_command"])
                             elif path == "/api/devices": respond(devices)
                             elif path == "/api/operations/device-telemetry": respond(devices)
@@ -79,6 +80,7 @@ def main():
                             expect(control).to_contain_text(text)
                         passed.append(role + ": shared control, metadata, scoped list")
                         for action, label in (("play", "Çal"), ("pause", "Duraklat"), ("next", "Sonraki"), ("previous", "Önceki"), ("volume", "Ses 72%")):
+                            state["expires_at"] = datetime.fromtimestamp(page.evaluate("Date.now()") / 1000 + 60, timezone.utc).isoformat()
                             if action == "volume":
                                 slider = control.get_by_label("Müzik ses seviyesi")
                                 slider.fill("72")
@@ -105,7 +107,11 @@ def main():
                         expect(control).to_contain_text("Player müzik kontrol güncellemesi gerekli")
                         expect(control.get_by_role("button", name="Çal", exact=True)).to_be_disabled()
                         passed.append(role + ": offline and old Player controls disabled")
-                        device.update(music_control_version=1, music_command={"id": "expired", "status": "dispatched", "expires_at": "2000-01-01T00:00:00+00:00"})
+                        # A later command must have a later server deadline than
+                        # the previous ACK, even when both are now expired.
+                        page.clock.fast_forward(61000)
+                        expired_at = datetime.fromtimestamp(page.evaluate("Date.now()") / 1000 - 1, timezone.utc).isoformat()
+                        device.update(music_control_version=1, music_command={"id": "expired", "status": "dispatched", "expires_at": expired_at})
                         page.clock.fast_forward(11000)
                         expect(control).to_contain_text("Süre doldu; sonuç doğrulanamadı")
                         state["reject"] = True

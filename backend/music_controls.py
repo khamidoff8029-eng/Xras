@@ -4,7 +4,7 @@ from typing import Literal, Optional
 from uuid import uuid4
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, StrictInt, Field
-from music_audit import audited
+from operations import audited
 
 
 class MusicCommand(BaseModel):

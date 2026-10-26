@@ -131,7 +131,13 @@ class ControlsContracts:
         self.assertTrue((await server.prepare_delivery("announcement", body, self.device))["prepared"])
         state = lambda phase: server.delivery_transition("announcement", DeliveryTransition(event_id=event["event_id"], attempt_id=attempt, phase=phase), self.device)
         await state("failed")
+        self.assertEqual(await server.due_announcements(self.device), [])
+        # A pre-start retry has a backoff and a new attempt identity.
+        await self.db.broadcast_deliveries.update_one({"event_id": event["event_id"]}, {
+            "$set": {"retry_after": previous.NOW - timedelta(seconds=1)}})
         self.assertEqual(len(await server.due_announcements(self.device)), 1)
+        attempt = uuid.uuid4().hex
+        body = DeliveryPrepare(event_id=event["event_id"], attempt_id=attempt)
         self.assertTrue((await server.prepare_delivery("announcement", body, self.device))["prepared"])
         starts = await asyncio.gather(*(state("start") for _ in range(8)))
         self.assertEqual(sum(r["can_start"] for r in starts), 1)

@@ -29,6 +29,21 @@ class CompatibilityTests(unittest.TestCase):
             with self.assertRaises(PlayerError):
                 validate_runtime(python, windows)
 
+    def test_windows7_requires_sp1_even_when_python_is_compatible(self):
+        with self.assertRaises(PlayerError):
+            validate_runtime((3, 8, 10), (6, 1), service_pack_major=0)
+        validate_runtime((3, 8, 10), (6, 1), service_pack_major=1)
+        validate_runtime((3, 12, 10), (10, 0), service_pack_major=0)
+
+    def test_detected_windows7_service_pack_is_checked(self):
+        from types import SimpleNamespace
+        version = SimpleNamespace(major=6, minor=1, service_pack_major=0)
+        with patch("compatibility.sys.getwindowsversion", return_value=version):
+            with self.assertRaises(PlayerError):
+                validate_runtime((3, 8, 10))
+            version.service_pack_major = 1
+            validate_runtime((3, 8, 10))
+
     def test_tls_requires_12_certificate_and_hostname_verification(self):
         context = secure_tls_context()
         self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)

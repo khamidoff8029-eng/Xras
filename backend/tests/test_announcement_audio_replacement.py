@@ -1,4 +1,4 @@
-from tests.audit_support import FakeObjectStream, response_body
+from tests.audit_support import Database, FakeObjectStream, response_body
 """Announcement replacement failures must leave the previous audio playable."""
 import asyncio
 import copy
@@ -28,6 +28,7 @@ class AnnouncementReplacementTests(unittest.TestCase):
         self.files = [{"id": "old-file", "owner_type": "announcement", "owner_id": "announcement",
                        "storage_path": "old.mp3", "is_deleted": False}]
         self.db = MagicMock()
+        self.db.audit_events = Database().audit_events
         self.db.customers.find_one = AsyncMock(return_value={"id": "own"})
         self.db.announcements.find_one = AsyncMock(side_effect=lambda *a: copy.deepcopy(self.doc))
         self.db.__getitem__.return_value = self.db.announcements
@@ -77,6 +78,16 @@ class AnnouncementReplacementTests(unittest.TestCase):
             "announcement", {"kind": "device", "customer_id": "own"}))
         self.assertEqual(response_body(response), b"old.mp3")
 
+    def test_cleanup_failure_does_not_log_exception_secrets(self):
+        self.db.files.insert_one.side_effect = RuntimeError("original-write-failure")
+        self.db.files.update_one.side_effect = RuntimeError("synthetic-private-credential")
+        with self.assertLogs(server.__name__, level="ERROR") as captured:
+            with self.assertRaisesRegex(RuntimeError, "original-write-failure"):
+                self.upload()
+        self.assertNotIn("synthetic-private-credential", "\n".join(captured.output))
+        self.assertTrue(all(record.exc_info is None for record in captured.records))
+        self.assert_old_playable()
+
     def test_storage_failure_preserves_old_audio(self):
         self.put.side_effect = RuntimeError("storage failed")
         with self.assertRaises(RuntimeError):
@@ -111,6 +122,20 @@ class AnnouncementReplacementTests(unittest.TestCase):
         response = asyncio.run(server.stream_announcement(
             "announcement", {"kind": "device", "customer_id": "own"}))
         self.assertEqual(response_body(response), self.files[1]["storage_path"].encode())
+
+    def test_committed_timeout_is_verified_in_audit_without_retry(self):
+        self.test_timeout_after_committed_write_keeps_new_file_live()
+        audit = asyncio.run(self.db.audit_events.find_one({}))
+        self.assertEqual(audit["outcome"], "success")
+        self.assertEqual(self.db.announcements.update_one.await_count, 1)
+
+    def test_unknown_write_result_is_uncertain_and_not_retried(self):
+        self.db.announcements.update_one.side_effect = RuntimeError("ambiguous write")
+        with self.assertRaises(RuntimeError):
+            self.upload()
+        audit = asyncio.run(self.db.audit_events.find_one({}))
+        self.assertEqual(audit["outcome"], "uncertain")
+        self.assertEqual(self.db.announcements.update_one.await_count, 1)
 
     def test_db_update_failure_preserves_old_and_retires_new_record(self):
         self.db.announcements.update_one.side_effect = RuntimeError("db failed")

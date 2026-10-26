@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { usePolling } from "../hooks/usePolling";
+import { OperationAlerts, AuditHistory } from "../components/OperationsPanel";
 import NowPlaying from "../components/NowPlaying";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -15,6 +16,7 @@ function lastSeen(value) {
 
 export default function Dashboard() {
   const { customerId, isAdmin, user, token } = useAuth();
+  const operation = usePolling(async signal => (await api.get("/operations/status", { signal })).data, token);
   const { dashboardSearch = "" } = useOutletContext() || {};
   const [selectedId, setSelectedId] = useState("");
   const [branch, setBranch] = useState("");
@@ -49,6 +51,9 @@ export default function Dashboard() {
       <div><h1 className="font-display text-2xl font-bold">Merhaba {user?.name?.split(" ")[0]},</h1><p className="text-sm text-neutral-400 mt-1">Şubelerinizin müzik ve cihaz durumunu tek yerden takip edin.</p></div>
       <div className="bg-white text-slate-800 rounded-xl px-4 py-3 flex items-center gap-3 text-xs"><CalendarDays size={17} />{new Intl.DateTimeFormat("tr-TR", { dateStyle: "full" }).format(new Date())}</div>
     </div>
+    <p data-testid="dashboard-health" className="text-xs">{operation.error || poll.error ? "Bağlantı hatası" : !operation.data ? "Kontrol ediliyor" : operation.data.health?.status === "ready" ? "Sistem hazır" : "Servis sorunu"}</p>
+    <OperationAlerts operation={operation.data} />
+    <AuditHistory />
     {poll.error && <p role="alert" className="text-amber-300 text-sm">{poll.error}</p>}
     <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
       {metrics.map(({ label, value, Icon, tone, id, detail }) => <section key={id} data-testid={id} className="reference-metric bg-white rounded-xl p-4 text-slate-900 flex gap-3 min-w-0">

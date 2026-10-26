@@ -9,6 +9,8 @@ import { Plus, Play, Search, Megaphone, Clock, MapPin, Pencil, Trash2 } from "lu
 import { toast } from "sonner";
 import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
 import { AudioPreviewButton } from "../components/AudioPreview";
+import { DeliveryHistory } from "../components/OperationsPanel";
+import { broadcastScope, pendingBroadcast, confirmBroadcast } from "../lib/broadcastRequests";
 
 const priorityLabel = (p) => (p >= 8 ? "Yüksek" : p >= 5 ? "Orta" : "Düşük");
 const priorityClass = (p) =>
@@ -19,12 +21,13 @@ const priorityClass = (p) =>
     : "bg-slate-100 text-slate-600 border-slate-200";
 
 export default function Announcements() {
-  const { isAdmin, customerId } = useAuth();
+  const { isAdmin, customerId, user } = useAuth();
   const [customers, setCustomers] = useState([]);
   const [items, setItems] = useState([]);
   const [branches, setBranches] = useState([]);
   const [devices, setDevices] = useState([]);
   const [broadcasting, setBroadcasting] = useState({});
+  const [tracking, setTracking] = useState(null);
   const broadcastRef = useRef({});
   const [q, setQ] = useState("");
   const [dlg, setDlg] = useState({ open: false, mode: "create", data: {} });
@@ -108,13 +111,17 @@ export default function Announcements() {
   };
 
   const broadcast = async (a) => {
-    const request = broadcastRef.current[a.id] || { id: crypto.randomUUID(), busy: false };
+    const request = broadcastRef.current[a.id] || { busy: false };
     if (request.busy) return;
     request.busy = true;
     broadcastRef.current[a.id] = request;
     setBroadcasting((value) => ({ ...value, [a.id]: true }));
     try {
+      const scope = broadcastScope(api.defaults.baseURL, user, a);
+      request.id = pendingBroadcast(scope); // Persist before sending; timeout/reload preserves identity.
       await api.post(`/announcements/${a.id}/broadcast`, { request_id: request.id });
+      confirmBroadcast(scope, request.id);
+      setTracking(a.id);
       delete broadcastRef.current[a.id];
       toast.success("Anons hedef cihazlar için sıraya alındı. Çevrimdışı cihazlar 5 dakika içinde bağlanmalı.");
     } catch (error) {
@@ -164,6 +171,8 @@ export default function Announcements() {
                 <Megaphone className="w-5 h-5" />
               </div>
               <div className="flex-1 min-w-0">
+                <Button size="sm" variant="outline" data-testid={`track-announcement-${a.id}`} onClick={() => setTracking(tracking === a.id ? null : a.id)}>Yayın sonuçları</Button>
+                {tracking === a.id && <DeliveryHistory announcementId={a.id} devices={devices} />}
                 <div className="flex items-start justify-between gap-3">
                   <h3 className="font-display text-base font-semibold text-slate-900 truncate">{a.name}</h3>
                   <div className="flex items-center gap-1.5 shrink-0">

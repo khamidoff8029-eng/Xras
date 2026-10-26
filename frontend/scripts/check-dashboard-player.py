@@ -45,6 +45,8 @@ try:
      if role=='manager':assert parse_qs(u.query)['customer_id']==['own']
      if state['fail_read']:respond({'detail':'Test unavailable'},503)
      else:respond([device,second,foreign]+[{**device,'id':'demo-'+str(i),'name':'XR-00'+str(i),'status':'offline' if i==5 else 'online','current_track_title':['Acoustic Morning','Jazz Classics','Deep House','Lo-Fi Essentials','Quiet Hours'][i-3]} for i in range(3,8)]) # Defensive UI filtering, even for a malformed response.
+    elif path=='/api/operations/device-telemetry':respond([device,second])
+    elif path=='/api/operations/status':respond({'health':{'status':'ready','checks':{}},'alerts':[]})
     elif path=='/api/tracks':
      assert parse_qs(u.query)['customer_id'] in (['own'],['other'])
      respond([{'id':'track-a','customer_id':parse_qs(u.query)['customer_id'][0],'duration':'4:12'}])
@@ -79,7 +81,13 @@ try:
     if action=='pause':device['playback_state']='paused'
     elif action=='play':device['playback_state']='playing'
     elif action=='next':device.update(current_track_title='Next Track',current_track_artist='Next Artist')
-    page.clock.fast_forward(11000);expect(page.get_by_test_id('playing-command')).to_have_text('Uygulandı')
+    page.clock.fast_forward(1100);expect(page.get_by_test_id('playing-command')).to_have_text('Uygulandı')
+    page.clock.fast_forward(10000)
+   # A later local Player change supersedes the acknowledged panel action.
+   device.update(playback_state='paused',last_seen='2026-10-24T19:01:00+00:00')
+   page.clock.fast_forward(11000);expect(page.get_by_test_id('playing-toggle')).to_have_attribute('aria-label','Çal')
+   device.update(playback_state='playing',last_seen='2026-10-24T19:02:00+00:00')
+   page.clock.fast_forward(11000);expect(page.get_by_test_id('playing-toggle')).to_have_attribute('aria-label','Duraklat')
    expect(page.get_by_test_id('playing-title')).to_have_text('Next Track')
    passed.append(role+': four commands, pending lock, no optimistic playback, ACK/track sync')
    page.get_by_test_id('playing-device').select_option('second');expect(page.get_by_test_id('playing-title')).to_have_text('Second Track');expect(page.get_by_test_id('playing-toggle')).to_have_attribute('aria-label','Çal')

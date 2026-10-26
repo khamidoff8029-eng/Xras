@@ -93,7 +93,7 @@ android-sdk/
 
 # Local backup files
 backend/server_önceki.py
-backend/server_onceki.pyfrontend/node_modules/.cache/default-development/1.pack
+backend/server_onceki.py
 frontend/node_modules/.cache/default-development/1.pack
 backend/.pytest_cache/mongo-customer-audit-8/journal/WiredTigerLog.0000000001
 backend/.pytest_cache/mongo-customer-audit-8/journal/WiredTigerPreplog.0000000001
@@ -134,3 +134,10 @@ backend/server_onceki.py
 /test-muzik.wav
 /Player connection and heartbeat*
 /XRAS-ASTRA-KONTROL.txt
+
+# Local audit helpers/output belong in .cache; shared checks live in backend/scripts.
+*.log.*
+*.env.bak
+*.env.backup
+*.env.local
+**/scratch/

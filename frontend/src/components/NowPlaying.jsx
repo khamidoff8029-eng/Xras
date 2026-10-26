@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Music2, Play, Pause, SkipBack, SkipForward, Wifi, WifiOff } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { watchMusicCommand } from "../lib/musicCommandObserver";
 import { api, getList } from "../lib/api";
 import { errMsg } from "./FormDialog";
 
@@ -23,6 +25,16 @@ function DevicePlayer({ device, stale, refresh }) {
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(null);
   const lock = useRef(false);
+  const { token } = useAuth();
+  const lifecycle = useRef(null);
+  const [trackingError, setTrackingError] = useState("");
+  const [acknowledgement, setAcknowledgement] = useState(null);
+  useEffect(() => {
+    const session = { active: true, cancel: null, controller: null };
+    lifecycle.current = session;
+    lock.current = false; setBusy(false); setSubmitted(null); setError(""); setTrackingError(""); setAcknowledgement(null);
+    return () => { session.active = false; session.cancel?.(); session.controller?.abort(); };
+  }, [token, device.id]);
   useEffect(() => {
     setTrack(null);
     if (!device.current_track_id || !device.customer_id) return;
@@ -32,23 +44,45 @@ function DevicePlayer({ device, stale, refresh }) {
     }).catch(() => {}); // Catalog failure must never prevent device-state display.
     return () => controller.abort();
   }, [device.current_track_id, device.customer_id]);
-  useEffect(() => {
-    if (submitted && device.music_command?.id === submitted.id) setSubmitted(null);
-  }, [device.music_command, submitted]);
-  const command = submitted || device.music_command;
+  const remote = device.music_command;
+  const newer = remote && submitted && remote.id !== submitted.id
+    && Date.parse(remote.expires_at) > Date.parse(submitted.expires_at);
+  const command = newer ? remote : remote?.id === submitted?.id && ["applied", "failed"].includes(remote?.status)
+    ? remote : submitted || remote;
   const expired = command && Date.parse(command.expires_at) <= Date.now();
   const pending = command && ["pending", "dispatched"].includes(command.status);
   const disabled = busy || (pending && !expired) || stale || device.status !== "online" || !device.activated || device.music_control_version !== 1;
-  const playing = device.playback_state === "playing";
+  // An applied command is Player acknowledgement, not evidence of audible output.
+  const acknowledged = command?.status === "applied" && !trackingError && device.status === "online";
+  const awaitingHeartbeat = acknowledgement && acknowledgement.id === command?.id
+    && Date.parse(device.last_seen) <= Date.parse(acknowledgement.lastSeen);
+  const playing = acknowledged && awaitingHeartbeat && ["play", "pause"].includes(command.action)
+    ? command.action === "play" : device.playback_state === "playing";
   const knownState = ["playing", "paused", "stopped", "idle"].includes(device.playback_state);
   const send = async action => {
     if (disabled || lock.current) return;
-    lock.current = true; setBusy(true); setError("");
+    const session = lifecycle.current;
+    session.controller = new AbortController();
+    lock.current = true; setBusy(true); setError(""); setTrackingError(""); setAcknowledgement(null);
     try {
-      const response = await api.post(`/devices/${encodeURIComponent(device.id)}/music`, { action });
-      setSubmitted(response.data); refresh();
-    } catch (e) { setError(errMsg(e)); refresh(); }
-    finally { lock.current = false; setBusy(false); }
+      const { data } = await api.post(`/devices/${encodeURIComponent(device.id)}/music`, { action },
+        { signal: session.controller.signal, timeout: 10000 });
+      if (!session.active) return;
+      if (!data?.id || data.action !== action || data.status !== "pending" || !Number.isFinite(Date.parse(data.expires_at)))
+        throw new Error("Komut kabul yanıtı doğrulanamadı; otomatik tekrar gönderilmedi.");
+      setSubmitted(data);
+      session.cancel?.();
+      session.cancel = watchMusicCommand({ deviceId: device.id, command: data, token,
+        onUpdate: row => {
+          if (!session.active) return;
+          setTrackingError("");
+          setSubmitted(previous => previous?.id === data.id ? row.music_command : previous);
+          if (row.music_command.status === "applied") setAcknowledgement({ id: data.id, lastSeen: row.last_seen });
+        },
+        onError: message => { if (session.active) setTrackingError(message); },
+      });
+    } catch (e) { if (session.active) setError(errMsg(e)); }
+    finally { if (session.active) { lock.current = false; setBusy(false); } }
   };
   const status = { playing: "Çalıyor", paused: "Duraklatıldı", stopped: "Durduruldu", idle: "Bekliyor", retrying: "Tekrar deneniyor", error: "Çalma hatası" }[device.playback_state] || "Çalma durumu bildirilmedi";
   return <div className="reference-player" data-testid="device-player">
@@ -71,7 +105,8 @@ function DevicePlayer({ device, stale, refresh }) {
     {device.audio_source && device.audio_source !== "music" && <p className="text-xs text-amber-700 mt-2">Anons sırasında müzik bekleyebilir.</p>}
     {device.music_control_version !== 1 && <p className="text-xs text-amber-700 mt-2">Player müzik kontrol güncellemesi gerekli</p>}
     {stale && <p role="alert" className="text-xs text-rose-700 mt-2">Cihaz verisi güncellenemedi; kontrol kapalı.</p>}
-    <p role="status" data-testid="playing-command" className="text-xs text-slate-500 mt-3">{command ? (pending && expired ? "Süre doldu; sonuç doğrulanamadı" : ({pending:"Komut bekliyor",dispatched:"Player onayı bekleniyor",applied:"Uygulandı",failed:"Uygulanamadı"})[command.status]) : ""}</p>
+    <p role="status" data-testid="playing-command" className="text-xs text-slate-500 mt-3">{busy ? "Komut gönderiliyor; sunucu yanıtı bekleniyor" : error ? "Komut kabulü doğrulanamadı" : trackingError || (command ? (pending && expired ? "Süre doldu; sonuç doğrulanamadı" : ({pending:"Komut bekliyor",dispatched:"Player onayı bekleniyor",applied:"Uygulandı",failed:"Uygulanamadı"})[command.status]) : "")}</p>
+    {acknowledged && <p className="text-xs text-slate-500">Player komutu onayladı; ses durumu son telemetriden gösterilir.</p>}
     {error && <p role="alert" className="text-xs text-rose-700 mt-2">{error}</p>}
   </div>;
 }

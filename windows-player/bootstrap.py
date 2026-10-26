@@ -2,15 +2,54 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 
 
-def main():
-    parser = argparse.ArgumentParser()
+def initialize_compiled_runtime(compiled=None):
+    """Normalize standalone Nuitka startup for our existing frozen helpers."""
+    if compiled is None:
+        compiled = globals().get("__compiled__")
+    if compiled is not None:
+        if Path(sys.executable).name.lower() != "xrasplayer.exe":
+            raise RuntimeError("Standalone Player executable identity required")
+        sys.frozen = True
+
+
+class PlayerArgumentParser(argparse.ArgumentParser):
+    """Windowed Python/PyInstaller can have no stdout or stderr streams."""
+    def error(self, message):
+        # Python 3.8 otherwise opens one dialog for usage and a second for the
+        # actual error. Keep the diagnostic atomic on every bundled runtime.
+        self._print_message(self.format_usage() + f"{self.prog}: error: {message}\n", sys.stderr)
+        self.exit(2)
+
+    def _print_message(self, message, file=None):
+        if not message:
+            return
+        stream = file if file is not None else (sys.stderr or sys.stdout)
+        # All shipped frozen Player builds are windowed. Python 3.8 can expose
+        # unusable/dummy streams there as well as None, so use a dialog for both.
+        if stream is not None and not getattr(sys, "frozen", False):
+            stream.write(message)
+            return
+        try:
+            from tkinter import messagebox
+            messagebox.showinfo("XRAS Player - Komut satırı", message)
+        except Exception:
+            # An unavailable desktop must not replace argparse's exit status
+            # with a second exception. Never log command-line values to disk.
+            pass
+
+
+def main(argv=None):
+    initialize_compiled_runtime()
+    parser = PlayerArgumentParser(prog="XRASPlayer.exe")
     parser.add_argument("--background", action="store_true")
     parser.add_argument("--debug", action="store_true")
-    parser.add_argument("--self-test", type=Path)
+    parser.add_argument("--self-test", type=Path, metavar="OUTPUT_JSON",
+                        help="Çevrimdışı test; çıktı dosyasının üst dizini xras-package8- ile başlamalıdır.")
     parser.add_argument("--verify-update", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.self_test:
         from frozen_smoke import run
         return run(args.self_test)

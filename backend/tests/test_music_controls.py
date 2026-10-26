@@ -108,7 +108,8 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(listing.status_code, 200)
                     self.assertEqual({row["id"] for row in listing.json()}, expected_ids)
                     self.assertNotIn("api_key", listing.text)
-                    telemetry = await client.get("/api/devices", headers=headers)
+                    telemetry = await client.post("/api/operations/device-telemetry", headers=headers,
+                        json={"device_ids": ["music", "foreign-device"]})
                     self.assertEqual({row["id"] for row in telemetry.json()}, expected_ids)
                     for did in ("music", "foreign-device"):
                         if did not in allowed:

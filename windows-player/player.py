@@ -24,9 +24,10 @@ from errors import PlayerError
 from playback import PlaybackStop
 from ui import PlayerView
 from compatibility import secure_tls_context, tls_error_message, validate_runtime
-from release import VERSION, TEST_BUILD
+from release import VERSION, TEST_BUILD, PILOT_BUILD
 
 HEARTBEAT_SECONDS = 5
+MUSIC_COMMAND_SECONDS = 1
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -166,7 +167,6 @@ class Client:
                         self.playback_stop.track_artist = str(track.get("artist") or "")[:120]
                     if track.get("id") == self.playback_stop.next_track_id:
                         self.playback_stop.next_track_title = str(track.get("title") or "")[:120]
-            self.poll_music_command()
         return result
 
     def poll_music_command(self):
@@ -247,13 +247,15 @@ class Client:
         request = Request(self.base + "/audio/" + kind + "/" + tid, headers={"X-Device-Key": self.key})
         path = None
         try:
+            limit = (500 if kind == "track" else 25) * 1024 * 1024
+            deadline = monotonic() + (900 if kind == "track" else 300)
             with self.opener.open(request, timeout=30) as response:
                 declared = response.headers.get("Content-Length")
                 try:
                     expected = int(declared) if declared is not None else None
                 except (TypeError, ValueError):
                     raise PlayerError("Audio aktarım boyutu geçersiz.") from None
-                if expected is not None and not 0 < expected <= 25 * 1024 * 1024:
+                if expected is not None and not 0 < expected <= limit:
                     raise PlayerError("Audio aktarım boyutu geçersiz.")
                 extensions = {"audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
                               "audio/mp4": ".m4a", "audio/ogg": ".ogg", "audio/aac": ".aac"}
@@ -264,12 +266,14 @@ class Client:
                 size = 0
                 with path.open("wb") as output:
                     while not stop.is_set():
+                        if monotonic() >= deadline:
+                            raise PlayerError("Ses indirme süre sınırını aştı.")
                         chunk = response.read(64 * 1024)
                         if not chunk:
                             break
                         size += len(chunk)
-                        if size > 25 * 1024 * 1024:
-                            raise PlayerError("Ses dosyası 25MB sınırını aşıyor.")
+                        if size > limit:
+                            raise PlayerError("Ses dosyası boyut sınırını aşıyor.")
                         output.write(chunk)
                 if stop.is_set() or size == 0:
                     raise PlayerError("Ses indirme durduruldu veya dosya boş.")
@@ -326,7 +330,7 @@ def protect(data, decrypt=False):
 
 class Settings:
     def __init__(self, path=None):
-        self.path = Path(path) if path else Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / ("XRASPlayerTest" if TEST_BUILD else "XRASPlayer") / "settings.json"
+        self.path = Path(path) if path else Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / ("XRASPlayerPilot014Test" if PILOT_BUILD else "XRASPlayerTest" if TEST_BUILD else "XRASPlayer") / "settings.json"
 
     def save(self, client):
         encrypted = base64.b64encode(protect(client.key.encode())).decode("ascii")
@@ -349,7 +353,53 @@ class Settings:
             raise PlayerError("Kayıtlı kurulum okunamadı. Adresi ve cihaz anahtarını yeniden girin.") from None
 
 
+def run_music_commands(client, stop, shutdown, emit, interval=MUSIC_COMMAND_SECONDS):
+    """One command consumer, independent of heartbeat/DNS/delivery recovery."""
+    while not stop.is_set() and not shutdown.is_set():
+        delay = interval
+        try:
+            client.poll_music_command()
+        except (PlayerError, OSError) as exc:
+            emit("music", str(exc))
+            if isinstance(exc, PlayerError) and exc.status in (401, 403):
+                stop.set()
+                return
+            delay = max(interval, HEARTBEAT_SECONDS)
+        except Exception:
+            emit("music", "Müzik komut işleyicisi durdu; yeniden bağlanın.")
+            stop.set()
+            return
+        if shutdown.wait(delay):
+            break
+
+
 def run_session(client, stop, emit, save=None, interval=HEARTBEAT_SECONDS):
+    shutdown = threading.Event()
+    worker = None
+
+    def session_event(kind, value):
+        nonlocal worker
+        # Start only after successful device configuration and credential save.
+        if (kind == "config" and worker is None and not stop.is_set()
+                and callable(getattr(type(client), "poll_music_command", None))
+                and isinstance(client.playback_stop, PlaybackStop)):
+            worker = threading.Thread(target=run_music_commands,
+                args=(client, stop, shutdown, emit), daemon=True)
+            worker.start()
+        emit(kind, value)
+
+    try:
+        _run_session(client, stop, session_event, save, interval)
+    finally:
+        shutdown.set()
+        if worker is not None:
+            # The parent is tracked by App's Exit drain; do not orphan a worker
+            # or let an in-flight old command affect a replacement session.
+            stop.set()
+            worker.join()
+
+
+def _run_session(client, stop, emit, save=None, interval=HEARTBEAT_SECONDS):
     """Validate before saving, heartbeat immediately, retry network errors periodically."""
     verified = False
     while not stop.is_set():
@@ -396,7 +446,7 @@ class App:
         self.sessions = []
         self.workers = []
         self.exiting = False
-        self.address, self.key = tk.StringVar(value="http://localhost:8000"), tk.StringVar()
+        self.address, self.key = tk.StringVar(value="https://xras.onrender.com/api"), tk.StringVar()
         self.status, self.device = tk.StringVar(value="Bağlantı bekleniyor"), tk.StringVar()
         self.music_status = tk.StringVar(value="Müzik bekleniyor")
         from desktop import AutoStart
@@ -445,6 +495,7 @@ class App:
         generation = self.generation
         session_stop = self.stop
         self.music_worker = None
+        self.last_presentation = None
         self.client = client
         client.playback_stop = session_stop
         self.emergency_busy = False
@@ -600,6 +651,16 @@ class App:
                 self.view.update_status.set(value)
             if kind in ("track", "volume", "music") and getattr(self, "view", None):
                 self.view.music_event(kind, value)
+        if isinstance(self.stop, PlaybackStop) and getattr(self, "view", None) and not self.stop.is_set():
+            with self.stop.audio_lock:
+                volume = self.stop.current_volume()
+                presentation = ((self.stop.track_title, self.stop.track_artist, self.stop.track_duration)
+                                if self.stop.active_audio and self.stop.track_title else None)
+            if type(volume) is int:
+                self.view.sync_volume(volume)
+            if presentation and presentation != getattr(self, "last_presentation", None):
+                self.view.music_event("track", {"title": presentation[0], "artist": presentation[1] or "Sanatçı bilgisi yok", "duration": presentation[2]})
+                self.last_presentation = presentation
         self.poll_id = self.root.after(100, self.poll)
 
     def toggle_autostart(self):

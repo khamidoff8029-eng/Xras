@@ -4,6 +4,7 @@ import hashlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from operations import MAX_ATTEMPTS, RETRY_SECONDS, audited
 
 
 class EmergencyPolicy(BaseModel):
@@ -92,6 +93,7 @@ def install(api, router):
         return await quota(device)
 
     @router.patch("/devices/{did}/emergency")
+    @audited(api, "devices", "did")
     async def configure_emergency(did: str, body: EmergencyPolicy, user: dict = Depends(api["require_xras"])):
         if user.get("role") != "xras": raise HTTPException(403, "Yalnız XRAS")
         device = await api["get_tenant_doc"]("devices", did, user)
@@ -166,7 +168,8 @@ def install(api, router):
         async def prepare(session):
             current = await fresh(device, session)
             due = await api["due_announcements"](current, exclude_claimed=False)
-            if not any(e["id"] == aid and e["event_id"] == body.event_id for e in due):
+            event = next((e for e in due if e["id"] == aid and e["event_id"] == body.event_id), None)
+            if not event:
                 raise HTTPException(409, "Olay süresi veya hedefi geçersiz")
             key = api["delivery_key"](current["id"], body.event_id)
             record = await db().broadcast_deliveries.find_one({"_id": key})
@@ -174,9 +177,16 @@ def install(api, router):
                 return {"prepared": False}
             if record and record.get("status") == "prepared" and record["attempt_id"] != body.attempt_id and utc(record["hold_until"]) > now():
                 return {"prepared": False}
+            if record and record.get("attempt_id") == body.attempt_id:
+                return {"prepared": record.get("status") == "prepared" and utc(record["hold_until"]) > now()}
+            attempts = record.get("attempts", 1) if record else 0
+            if attempts >= MAX_ATTEMPTS or (record and record.get("retry_after") and utc(record["retry_after"]) > now()):
+                return {"prepared": False}
             await db().broadcast_deliveries.update_one({"_id": key}, {"$set": {
                 "customer_id": current["customer_id"], "device_id": current["id"], "announcement_id": aid,
                 "event_id": body.event_id, "attempt_id": body.attempt_id, "status": "prepared",
+                "attempts": attempts + 1, "prepared_at": now(), "retry_after": None,
+                "event_expires_at": datetime.fromisoformat(event["expires_at"]),
                 "hold_until": now() + timedelta(seconds=120), "expires_at": now() + timedelta(days=30)}}, upsert=True)
             return {"prepared": True}
         return await api["run_customer_transaction"](prepare)
@@ -198,8 +208,16 @@ def install(api, router):
                 if status not in ("started", "completed"): raise HTTPException(409, "ACK durumu uygun değil")
                 status = "completed"
             elif status not in ("completed", "failed", "uncertain"):
-                status = "retryable" if body.phase == "failed" and status == "prepared" else body.phase
-            await db().broadcast_deliveries.update_one({"_id": key}, {"$set": {"status": status, "ack_at": now()}})
+                status = "retryable" if body.phase == "failed" and status in ("prepared", "retryable") else body.phase
+            update = {"status": status, "ack_at": now()}
+            if body.phase == "start" and status == "started":
+                update["started_at"] = record.get("started_at") or now()
+            if status == "retryable":
+                attempts = record.get("attempts", 1)
+                update["retry_after"] = record.get("retry_after") or now() + timedelta(seconds=RETRY_SECONDS[min(max(attempts - 1, 0), 1)])
+                if attempts >= MAX_ATTEMPTS:
+                    update["status"] = status = "failed"
+            await db().broadcast_deliveries.update_one({"_id": key}, {"$set": update})
             return {"status": status, "can_start": body.phase == "start" and status == "started"}
         return await api["run_customer_transaction"](transition)
 

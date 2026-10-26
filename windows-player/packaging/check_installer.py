@@ -93,7 +93,10 @@ def main():
                 if run(arguments) == 0: raise AssertionError("Running application installation was not blocked")
                 results["running_player_blocks_install"] = "PASS"
             finally: mutex.close()
-            if run(arguments): raise AssertionError("Install failed")
+            install_code = run(arguments)
+            results["install_exit_code"] = install_code
+            if install_code:
+                raise AssertionError("Install failed (exit %d); see install.log" % install_code)
             executable = app / "XRASPlayer.exe"
             uninstaller = owned_uninstaller()
             if not executable.is_file() or uninstaller is None or not uninstaller.is_file(): raise AssertionError("Missing installed files")

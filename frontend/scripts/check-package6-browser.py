@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright, expect
 
 def scenario(browser, base, role, kind):
     context = browser.new_context()
-    context.add_init_script("localStorage.setItem('xras_auth'," + json.dumps(json.dumps({"token": "synthetic", "user": {
+    context.add_init_script("sessionStorage.setItem('xras_auth'," + json.dumps(json.dumps({"token": "synthetic", "user": {
         "id": "test", "role": role, "name": "Test", "customer_id": "a"}})) + ");")
     page = context.new_page()
     errors, writes = [], []

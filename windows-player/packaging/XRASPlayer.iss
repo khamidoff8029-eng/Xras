@@ -20,16 +20,21 @@ AppPublisher=XRAS
 DefaultDirName={localappdata}\Programs\{#DisplayName}
 DefaultGroupName={#DisplayName}
 PrivilegesRequired=lowest
-#if Profile == "legacy"
+#if Profile == "legacy" || Profile == "universal"
 MinVersion=6.1sp1
 #else
 MinVersion=10.0
 #endif
+#if Profile == "universal"
+ArchitecturesAllowed=x86compatible and not arm64
+ArchitecturesInstallIn64BitMode=x64compatible
+#else
 #if Architecture == "x64"
 ArchitecturesAllowed=x64compatible and not arm64
 ArchitecturesInstallIn64BitMode=x64compatible
 #else
 ArchitecturesAllowed=x86compatible and not arm64
+#endif
 #endif
 OutputDir={#OutputDir}
 OutputBaseFilename=XRASPlayer-Setup-{#AppVersion}-{#Profile}-{#Architecture}
@@ -46,6 +51,10 @@ CloseApplications=no
 RestartApplications=no
 DisableProgramGroupPage=yes
 SetupLogging=yes
+#ifdef SigningEnabled
+SignTool=xras
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
@@ -56,7 +65,14 @@ Name: "autostart"; Description: "Windows oturum açılışında XRAS Player'ı b
 Name: "desktopicon"; Description: "Masaüstü kısayolu oluştur"; Flags: unchecked
 
 [Files]
+#if Profile == "universal"
+Source: "{#LegacyX86}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: SelectPayload(False, False)
+Source: "{#LegacyX64}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: SelectPayload(False, True)
+Source: "{#ModernX86}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: SelectPayload(True, False)
+Source: "{#ModernX64}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: SelectPayload(True, True)
+#else
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Icons]
 Name: "{userprograms}\{#DisplayName}"; Filename: "{app}\XRASPlayer.exe"
@@ -69,6 +85,15 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\XRASPlayer.exe"; Description: "XRAS Player'ı aç ve cihazı eşleştir"; Flags: nowait postinstall skipifsilent
 
 [Code]
+#if Profile == "universal"
+function SelectPayload(Modern, X64: Boolean): Boolean;
+var
+  Version: TWindowsVersion;
+begin
+  GetWindowsVersionEx(Version);
+  Result := (Modern = (Version.Major >= 10)) and (X64 = IsWin64);
+end;
+#endif
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ExistingCommand, ExpectedCommand: String;

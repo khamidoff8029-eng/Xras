@@ -1,7 +1,8 @@
 """Public release identity only; never contains device or signing secrets."""
-VERSION = "0.8.0"
+VERSION = "0.14.1"
 UPDATE_PROTOCOL = 1
 TEST_BUILD = False
+PILOT_BUILD = False
 
 
 def runtime_channel():
