@@ -43,12 +43,18 @@ def install(api, router):
             raise HTTPException(409, "Player müzik kontrol güncellemesi gerekli")
         if body.action == "volume" and body.volume is None:
             raise HTTPException(422, "Ses gerekli")
-        command = {"id": uuid4().hex, **body.model_dump(), "status": "pending",
-                   "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()}
+        fresh = (datetime.now(timezone.utc)-timedelta(seconds=10)).isoformat()
+        progress = device.get('playback_progress') or {}
+        capable = progress.get('transition_protocol')==1 and progress.get('received_at','')>fresh
+        timeout = 900 if capable and body.action in ('next','previous') else 60
+        command = {"id": uuid4().hex, **body.model_dump(), "status": "pending", 'issued_at':now(), 'timeout_seconds':timeout,
+                   "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=timeout)).isoformat()}
         if body.action == "volume": command["base_volume_revision"] = device.get("volume_revision", 0)
         result = await db().devices.update_one({"id": did, "customer_id": device["customer_id"], "$or": [
             {"music_command": {"$exists": False}},
             {"music_command.status": {"$in": ["applied", "failed"]}},
+            {"music_command.action": {"$in": ["next", "previous"]}, 'playback_progress.transition_protocol':1,
+             'playback_progress.received_at':{'$gt':fresh}},
             {"music_command.expires_at": {"$lte": now()}}]}, {"$set": {"music_command": command}})
         if not result.modified_count: raise HTTPException(409, "Önceki komutun sonucu bekleniyor")
         return command
@@ -89,7 +95,7 @@ def install(api, router):
     @router.post("/player/music-command/poll")
     async def poll(body: ProgressSample, device: dict = Depends(api["get_device_by_key"])):
         await save_progress(api, device, body)
-        return {**(await claim(device)), "progress_supported": True}
+        return {**(await claim(device)), "progress_supported": True, 'preparation_supported':True}
 
     api.update({"send_music_command": send, "claim_music_command": claim, "ack_music_command": ack,
                 "poll_music_progress": poll})

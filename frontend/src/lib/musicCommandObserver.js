@@ -98,8 +98,9 @@ async function poll() {
 }
 
 export function watchMusicCommand({ deviceId, command, token, onUpdate, onError }) {
+  const seconds = Number.isInteger(command.timeout_seconds) ? Math.max(1, Math.min(900, command.timeout_seconds)) : 60;
   const observer = { deviceId, commandId: command.id, token, onUpdate, onError,
-    failures: 0, deadline: Math.min(Date.parse(command.expires_at), Date.now() + 60000) };
+    failures: 0, deadline: Math.min(Date.parse(command.expires_at), Date.now() + seconds * 1000) };
   if (!Number.isFinite(observer.deadline)) throw new Error("Geçersiz komut süresi");
   if (!observers.size) document.addEventListener("visibilitychange", visibility);
   observers.add(observer);

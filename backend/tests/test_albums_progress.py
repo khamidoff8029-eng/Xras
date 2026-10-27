@@ -127,6 +127,14 @@ class ProgressTests(unittest.IsolatedAsyncioTestCase):
         for fields in ({"position_ms":True},{"position_ms":-1},{"position_ms":13200001},{"duration_ms":None},{"state":"seeking"},{"sequence":-1}):
             with self.subTest(fields=fields),self.assertRaises(ValidationError): ProgressSample(**{**base,**fields})
 
+    async def test_transition_progress_is_bounded_and_tenant_scoped(self):
+        await self.db.tracks.insert_one({'id':'foreign','customer_id':'other'})
+        base=self.sample().model_dump()
+        with self.assertRaises(HTTPException):
+            await save_progress(server.__dict__,self.device,ProgressSample(**{**base,'transition':{'phase':'preparing','track_id':'foreign'}}))
+        for value in ({'phase':'preparing','bytes_received':True},{'phase':'playing','bytes_received':500*1024*1024+1},{'phase':'preparing','bytes_received':10,'bytes_total':9},{'phase':'guessed'}):
+            with self.subTest(value=value),self.assertRaises(ValidationError):ProgressSample(**{**base,'transition':value})
+
     async def test_poll_claims_once_while_updating_real_position(self):
         await self.db.devices.update_one({"id":"device"},{"$set":{"music_command":{"id":"cmd","status":"pending","expires_at":"2099-01-01T00:00:00+00:00","action":"pause"}}})
         device=await self.db.devices.find_one({"id":"device"})

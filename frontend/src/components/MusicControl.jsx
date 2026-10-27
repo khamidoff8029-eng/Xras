@@ -4,6 +4,7 @@ import { Button } from "./ui/button";
 import { errMsg } from "./FormDialog";
 import { useAuth } from "../context/AuthContext";
 import { watchMusicCommand } from "../lib/musicCommandObserver";
+import TransitionStatus from './TransitionStatus';
 
 export default function MusicControl({ device, refresh }) {
   const [busy, setBusy] = useState(false);
@@ -17,6 +18,7 @@ export default function MusicControl({ device, refresh }) {
   const sending = useRef(false);
   const local = submitted?.scope === scope ? submitted : null;
   const remote = device.music_command;
+  const [observed, setObserved] = useState(null);
   // A delayed fleet response may contain the previous command. Compare server
   // deadlines before treating a different command ID as a newer submission.
   const replaced = remote && local && remote.id !== local.command.id
@@ -27,7 +29,7 @@ export default function MusicControl({ device, refresh }) {
     const session = { active: true, controller: null, cancelWatch: null };
     lifecycle.current = session;
     sending.current = false;
-    setBusy(false); setSubmitted(null); setError(""); setTrackingError("");
+    setBusy(false); setSubmitted(null); setError(""); setTrackingError(""); setObserved(null);
     return () => { session.active = false; session.controller?.abort(); session.cancelWatch?.(); };
   }, [scope]);
   // Release the submitted draft once the Player has answered, so a later
@@ -38,7 +40,8 @@ export default function MusicControl({ device, refresh }) {
   }, [command?.id, command?.action, command?.status]);
   const expired = command && Date.parse(command.expires_at) <= Date.now();
   const waiting = command && ["pending", "dispatched"].includes(command.status) && !expired;
-  const disabled = busy || waiting || device.status !== "online" || !device.activated || device.music_control_version !== 1;
+  const interruptible = (observed || device).playback_progress?.transition_protocol === 1 && ['next','previous'].includes(command?.action);
+  const disabled = busy || (waiting && !interruptible) || device.status !== "online" || !device.activated || device.music_control_version !== 1;
   const send = async (action) => {
     if (sending.current || disabled) return;
     const session = lifecycle.current;
@@ -58,6 +61,7 @@ export default function MusicControl({ device, refresh }) {
         onUpdate: row => {
           if (!session.active) return;
           setTrackingError("");
+          setObserved(row);
           setSubmitted(previous => previous?.command.id === data.id
             ? { ...previous, command: row.music_command } : previous);
         },
@@ -73,6 +77,7 @@ export default function MusicControl({ device, refresh }) {
     <p className="text-xs">Liste: {device.active_playlist_name || "—"}</p>
     <p className="text-sm font-medium">{device.current_track_title || "—"} {device.current_track_artist ? `· ${device.current_track_artist}` : ""}</p>
     <p className="text-xs">Sıradaki: {device.next_track_title || "—"}</p>
+    <TransitionStatus device={observed || device} />
     {device.playback_progress?.program_status && <p className="text-xs">Son program bildirimi: {device.playback_progress.program_status}</p>}
     <p className="text-xs" data-testid={`music-telemetry-${device.id}`}>Son oynatma telemetrisi: {device.status === "online" ? "Çevrimiçi" : "Çevrimdışı"} · {device.status === "online" ? ({ playing: "Çalıyor", paused: "Duraklatıldı", stopped: "Durduruldu", idle: "Bekliyor", retrying: "Tekrar deneniyor", error: "Hata" })[device.playback_state] || "—" : "—"}</p>
     {confirmation && <p className="text-xs" data-testid={`music-confirmation-${device.id}`}>{confirmation}</p>}

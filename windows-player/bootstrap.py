@@ -42,6 +42,9 @@ class PlayerArgumentParser(argparse.ArgumentParser):
 
 
 def main(argv=None):
+    if (sys.argv[1:] if argv is None else argv) == ['--mci-worker']:
+        from mci_worker import main as worker_main
+        return worker_main()
     initialize_compiled_runtime()
     parser = PlayerArgumentParser(prog="XRASPlayer.exe")
     parser.add_argument("--background", action="store_true")

@@ -53,10 +53,12 @@ class ProgramStore:
         with path.open('rb') as f:
             for block in iter(lambda:f.read(65536),b''):h.update(block)
         return path if h.hexdigest()==meta.get('sha256') else None
-    def keep(self,kind,tid,path):
+    def keep(self,kind,tid,path,version=None):
+        with self.lock:self._keep(kind,tid,path,version)
+    def _keep(self,kind,tid,path,version):
         import shutil
         target=self.media_path(kind,tid)
-        if target.exists() and self.cached(kind,tid):return
+        if target.exists() and self.get('media:'+kind+':'+tid,{}).get('version')==version and self.cached(kind,tid):return
         # Never delete existing files to make space; bound this new managed cache.
         old_size=target.stat().st_size if target.exists() else 0
         if sum(f.stat().st_size for f in self.media.iterdir() if f.is_file())-old_size+path.stat().st_size>2*1024**3:return
@@ -65,7 +67,7 @@ class ProgramStore:
             for block in iter(lambda:src.read(65536),b''):h.update(block);dst.write(block)
             dst.flush();os.fsync(dst.fileno())
         temporary.replace(target)
-        self.put('media:'+kind+':'+tid,{'sha256':h.hexdigest(),'size':target.stat().st_size,'suffix':path.suffix})
+        self.put('media:'+kind+':'+tid,{'sha256':h.hexdigest(),'size':target.stat().st_size,'suffix':path.suffix,'version':version})
     def claim(self,event):
         with self.lock:
             key='warn:'+event

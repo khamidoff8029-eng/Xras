@@ -5,6 +5,19 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
 
+class TransitionSample(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    command_id: Optional[StrictStr] = Field(default=None,pattern=r'^[a-f0-9]{32}$')
+    track_id: Optional[StrictStr] = Field(default=None,max_length=64,pattern=r'^[A-Za-z0-9_-]+$')
+    phase: Literal['received','preparing','opening','playing','paused','failed']
+    bytes_received: StrictInt = Field(default=0,ge=0,le=500*1024*1024)
+    bytes_total: Optional[StrictInt] = Field(default=None,gt=0,le=500*1024*1024)
+    @model_validator(mode='after')
+    def bounded(self):
+        if self.bytes_total is not None and self.bytes_received>self.bytes_total:raise ValueError('Geçersiz indirme ilerlemesi')
+        return self
+
+
 class ProgressSample(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: StrictStr = Field(pattern=r"^[a-f0-9]{32}$")
@@ -15,6 +28,8 @@ class ProgressSample(BaseModel):
     state: Literal["playing", "paused", "stopped", "unknown"]
     program_phase: Optional[Literal['open','closed','prayer_pause','times_missing','storage_error']]=None
     program_status: Optional[StrictStr]=Field(default=None,max_length=240)
+    transition_protocol: Optional[Literal[1]]=None
+    transition: Optional[TransitionSample]=None
 
     @model_validator(mode="after")
     def valid_position(self):
@@ -25,6 +40,9 @@ class ProgressSample(BaseModel):
 
 
 async def save_progress(api, device, sample):
+    if sample.transition and sample.transition.track_id and not await api['scoped_db']().tracks.find_one(
+            {'id':sample.transition.track_id,'customer_id':device['customer_id']},{'_id':0,'id':1}):
+        raise HTTPException(422,'Hazırlanan parça bu müşteriye ait değil')
     if sample.track_id and not await api["scoped_db"]().tracks.find_one(
             {"id": sample.track_id, "customer_id": device["customer_id"]}, {"_id": 0, "id": 1}):
         raise HTTPException(422, "Parça bu cihaza ait müşteride bulunamadı")

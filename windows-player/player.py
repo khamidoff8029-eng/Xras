@@ -65,6 +65,9 @@ class Client:
         self.live_deliveries = set()
         self.music_ack = None
         self.music_deadline = 0
+        self.navigation_ack = None
+        self.preparation_protocol = False
+        self._download_context = threading.local()
         self.progress_protocol = None
         self.program_store = None
         self.program_controller = None
@@ -244,25 +247,43 @@ class Client:
         return result
 
     def poll_music_command(self):
+        stop = self.playback_stop
+        if self.navigation_ack:
+            cid, deadline = self.navigation_ack
+            status = stop.navigation_result
+            if status is None and monotonic() >= deadline:
+                status = 'failed'
+                with stop.audio_lock:
+                    if stop.navigation_id == cid:
+                        stop.navigation = None
+                        stop.navigation_waiting = False
+                        stop.transition_phase('failed')
+            if status is not None:
+                self.send_music_ack(cid, status)
+                self.navigation_ack = None
+                stop.navigation_result = None
         if self.music_ack:
             cid, status = self.music_ack
             if status is None:
                 status = self.playback_stop.navigation_result
                 if status is None:
-                    if monotonic() < self.music_deadline: return
-                    status = "failed"
-                    with self.playback_stop.audio_lock:
+                    if monotonic() < self.music_deadline: status = None
+                    else: status = "failed"
+                    if status is not None:
+                      with self.playback_stop.audio_lock:
                         self.playback_stop.navigation = None
                         self.playback_stop.navigation_waiting = False
-            self.send_music_ack(cid, status)
-            self.music_ack = None
-            self.playback_stop.navigation_result = None
+            if status is not None:
+                self.send_music_ack(cid, status)
+                self.music_ack = None
+                self.playback_stop.navigation_result = None
         if self.progress_protocol is False:
             result = self.request("/player/music-command")
         else:
             try:
                 result = self.request("/player/music-command/poll", self.music_sample())
                 self.progress_protocol = result.get("progress_supported") is True
+                self.preparation_protocol = result.get('preparation_supported') is True
             except PlayerError as exc:
                 if exc.status not in (404, 405): raise
                 self.progress_protocol = False
@@ -279,10 +300,18 @@ class Client:
                     stop.set_manual_pause(action == 'pause')
                     if action=='play' and stop.policy_paused:raise PlayerError('Program müziği kapalı tutuyor')
                 elif action in ("next", "previous"):
-                    if not stop.active_audio or stop.navigation: raise PlayerError("Music unavailable")
+                    if not (stop.active_audio or stop.navigation_available): raise PlayerError("Music unavailable")
                     stop.navigation = action
-                    self.music_deadline = monotonic() + 60
-                    self.music_ack = (command["id"], None)
+                    stop.navigation_id = command['id']
+                    stop.navigation_result = None
+                    stop.transition = {'command_id': command['id'], 'phase': 'received', 'track_id': None,
+                                       'bytes_received': 0, 'bytes_total': None}
+                    stop.trace('command_received', command_id=command['id'], action=action,server_issued_at=command.get('issued_at'))
+                    timeout=command.get('timeout_seconds',60)
+                    if type(timeout)!=int or not 1<=timeout<=900:timeout=60
+                    self.music_deadline = monotonic() + timeout
+                    self.navigation_ack = (command['id'], self.music_deadline)
+                    stop.music_wake.set()
                     return
                 elif action == "volume": stop.set_local_volume(command["volume"])
                 else: raise PlayerError("Unknown command")
@@ -301,9 +330,23 @@ class Client:
 
     def music_sample(self):
         sample=self.playback_stop.progress_snapshot()
+        if self.preparation_protocol:
+            sample['transition_protocol'] = 1
+            with self.playback_stop.audio_lock:
+                sample['transition'] = dict(self.playback_stop.transition) if self.playback_stop.transition else None
         if not self.program_wire_supported:
             sample.pop('program_phase',None);sample.pop('program_status',None)
         return sample
+
+    def prepare_tracks(self, directory, stop):
+        from preparation import PreparedMusic
+        from delivery_journal import DeliveryJournal
+        if self.program_store:
+            journal = DeliveryJournal(self.program_store.path.with_suffix('.metrics.bin'), self.program_store.journal.protector)
+            def persist(record):
+                journal.write('events', {'items': list(stop.timing_events)[-64:]})
+            stop.trace_hook = persist
+        return PreparedMusic(self, directory, stop)
 
     def playlist(self):
         try:result = self.request("/player/playlist")
@@ -351,7 +394,14 @@ class Client:
             return self.download_audio(track,directory,stop,kind)
         store=self.program_store
         if self.offline_revoked or (store and store.get('revoked',{}).get('value')):raise PlayerError('Çevrimdışı yayın yetkisi kaldırılmış',403)
-        cached=store.cached(kind,tid) if store else None
+        started=monotonic()
+        from preparation import media_key
+        version=media_key(track)
+        stored=store.get('media:'+kind+':'+tid,{}) if store else {}
+        matching=stored.get('version')==version or (stored.get('version') is None and not track.get('storage_path'))
+        cached=store.cached(kind,tid) if store and matching else None
+        if self.playback_stop and kind=='track':
+            self.playback_stop.trace('cache_check', track_id=tid, hit=bool(cached), elapsed_ms=round((monotonic()-started)*1000,2))
         if cached:
             suffix=store.get('media:'+kind+':'+tid,{}).get('suffix','.mp3')
             if suffix not in ('.mp3','.wav','.m4a','.ogg','.aac'):suffix='.mp3'
@@ -362,7 +412,7 @@ class Client:
             return path
         path=self.download_audio(track,directory,stop,kind)
         if store:
-            try:store.keep(kind,tid,path)
+            try:store.keep(kind,tid,path,version=version)
             except OSError:pass
         return path
 
@@ -376,7 +426,9 @@ class Client:
         try:
             limit = (500 if kind == "track" else 25) * 1024 * 1024
             deadline = monotonic() + (900 if kind == "track" else 300)
-            with self.opener.open(request, timeout=30) as response:
+            if self.playback_stop and kind=='track':self.playback_stop.trace('download_start',track_id=tid)
+            started=monotonic()
+            with self.opener.open(request, timeout=5) as response:
                 declared = response.headers.get("Content-Length")
                 try:
                     expected = int(declared) if declared is not None else None
@@ -395,19 +447,25 @@ class Client:
                     while not stop.is_set():
                         if monotonic() >= deadline:
                             raise PlayerError("Ses indirme süre sınırını aştı.")
-                        chunk = response.read(64 * 1024)
+                        chunk = response.read1(64 * 1024) if callable(getattr(type(response),'read1',None)) else response.read(64 * 1024)
                         if not chunk:
                             break
                         size += len(chunk)
                         if size > limit:
                             raise PlayerError("Ses dosyası boyut sınırını aşıyor.")
                         output.write(chunk)
+                        callback=getattr(self._download_context,'progress',None)
+                        hint=track.get('file_size',track.get('size_bytes'))
+                        total=expected or (hint if type(hint)==int and 0<hint<=limit else None)
+                        if callback:callback(size,total)
                 if stop.is_set() or size == 0:
                     raise PlayerError("Ses indirme durduruldu veya dosya boş.")
                 if expected is not None and size != expected:
                     raise PlayerError("Ses aktarımı tamamlanmadı; tekrar denenecek.")
+            if self.playback_stop and kind=='track':self.playback_stop.trace('download_complete',track_id=tid,bytes_received=size,elapsed_ms=round((monotonic()-started)*1000,2))
             return path
         except HTTPError as exc:
+            if exc.code in (401,403):self.revoke_offline()
             exc.close()
             if path:
                 path.unlink(missing_ok=True)

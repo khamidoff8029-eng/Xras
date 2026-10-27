@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { watchMusicCommand } from "../lib/musicCommandObserver";
 import { api, getList } from "../lib/api";
 import PlaybackProgress from "./PlaybackProgress";
+import TransitionStatus from './TransitionStatus';
 import { errMsg } from "./FormDialog";
 
 export default function NowPlaying({ devices, stale, refresh, selectedDeviceId, onSelectDevice }) {
@@ -53,7 +54,8 @@ function DevicePlayer({ device, stale, refresh }) {
     ? remote : submitted || remote;
   const expired = command && Date.parse(command.expires_at) <= Date.now();
   const pending = command && ["pending", "dispatched"].includes(command.status);
-  const disabled = busy || (pending && !expired) || stale || device.status !== "online" || !device.activated || device.music_control_version !== 1;
+  const interruptible = (progressRow || device).playback_progress?.transition_protocol === 1 && ['next','previous'].includes(command?.action);
+  const disabled = busy || (pending && !expired && !interruptible) || stale || device.status !== "online" || !device.activated || device.music_control_version !== 1;
   // An applied command is Player acknowledgement, not evidence of audible output.
   const acknowledged = command?.status === "applied" && !trackingError && device.status === "online";
   const awaitingHeartbeat = acknowledgement && acknowledgement.id === command?.id
@@ -97,6 +99,7 @@ function DevicePlayer({ device, stale, refresh }) {
     <p data-testid="playing-artist" className="text-sm text-slate-500 mt-1">{device.current_track_artist || "Sanatçı bildirilmedi"}</p>
     <p className="reference-player-playlist text-xs text-[#8b6f2f] mt-2">{device.active_playlist_name || "Çalma listesi bildirilmedi"}</p>
     <PlaybackProgress device={device} stale={stale} observed={progressRow} fallbackDuration={track?.duration && track.duration !== "0:00" ? track.duration : null} />
+    <TransitionStatus device={progressRow || device} stale={stale} />
     <div className="reference-player-controls flex items-center justify-center gap-6 my-2">
       <button aria-label="Önceki parça" data-testid="playing-previous" disabled={disabled} onClick={() => send("previous")} className="p-3 rounded-full hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed"><SkipBack size={23} /></button>
       <button aria-label={playing ? "Duraklat" : "Çal"} data-testid="playing-toggle" disabled={disabled || !knownState} onClick={() => send(playing ? "pause" : "play")} className="w-12 h-12 rounded-full bg-white border-2 border-[#EAC65A] hover:bg-[#C5A059]/10 flex items-center justify-center text-black disabled:opacity-30 disabled:cursor-not-allowed">{playing ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" />}</button>

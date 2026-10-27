@@ -9,6 +9,20 @@ import httpx
 
 
 class MusicTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fresh_preparation_capability_allows_superseding_navigation_only(self):
+        await self.db.devices.update_one({'id':'music'},{'$set':{'playback_progress':{'transition_protocol':1,'received_at':datetime.now(timezone.utc).isoformat()}}})
+        first=await self.send('next');self.assertEqual(first['timeout_seconds'],900)
+        await server.claim_music_command(await self.current())
+        second=await self.send('pause');self.assertEqual(second['timeout_seconds'],60)
+        await server.ack_music_command(first['id'],MusicAck(status='applied'),await self.current())
+        current=await self.current();self.assertEqual(current['music_command']['id'],second['id']);self.assertEqual(current['music_command']['status'],'pending')
+        with self.assertRaises(HTTPException):await self.send('next')
+
+    async def test_stale_capability_cannot_bypass_command_serialization(self):
+        await self.db.devices.update_one({'id':'music'},{'$set':{'playback_progress':{'transition_protocol':1,'received_at':'2000-01-01T00:00:00+00:00'}}})
+        first=await self.send('next');self.assertEqual(first['timeout_seconds'],60)
+        with self.assertRaises(HTTPException):await self.send('pause')
+
     async def make_database(self):
         return Database()
 

@@ -137,6 +137,24 @@ class ControlTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows Tk UI required")
 class NativeLayoutTests(unittest.TestCase):
+    def test_duration_progress_and_flow_do_not_overlap(self):
+        from tkinter import ttk
+        view = self.app.view
+        view.music_event('progress', {'position_ms': 5075000, 'duration_ms': 13200000})
+        self.root.deiconify()
+        for width in (640, 700, 760):
+            self.root.geometry("%dx530" % width)
+            self.root.update()
+            widgets = (view.duration_label, view.progress, view.flow_label, view.slider.master)
+            for upper, lower in zip(widgets, widgets[1:]):
+                self.assertLessEqual(upper.winfo_rooty() + upper.winfo_height(), lower.winfo_rooty())
+            self.assertGreaterEqual(view.duration_label.winfo_width(), view.duration_label.winfo_reqwidth())
+        style = ttk.Style(self.root)
+        self.assertEqual(style.lookup(view.progress.cget('style'), 'troughcolor'), '#35425A')
+        self.assertEqual(style.lookup(view.progress.cget('style'), 'background'), '#C5A059')
+        self.assertFalse(hasattr(view, 'next_button'))
+        self.assertFalse(hasattr(view, 'previous_button'))
+
     def test_real_position_label_and_progress_are_read_only(self):
         view=self.app.view
         view.music_event('progress',{'position_ms':5075000,'duration_ms':13200000})

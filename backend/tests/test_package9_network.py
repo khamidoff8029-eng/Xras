@@ -252,6 +252,7 @@ class NetworkAcceptance(unittest.IsolatedAsyncioTestCase):
         try:
             from player import Client
             from playback import PlaybackStop
+            import preparation  # Load lazy Player dependency before restoring sys.path.
         finally:
             sys.path.remove(player_path)
         client = Client(self.origin, device["api_key"])

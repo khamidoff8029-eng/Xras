@@ -197,6 +197,7 @@ class BroadcastContracts:
         try:
             from player import Client as PlayerClient
             from playback import PlaybackStop
+            import preparation  # Load lazy Player dependency before restoring sys.path.
             from announcements import run_announcements
         finally:
             sys.path.remove(player_folder)

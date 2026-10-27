@@ -22,7 +22,7 @@ from distribution import legacy_evidence, payload_files, source_digest, signed_f
 
 SOURCES = ("bootstrap.py", "player.py", "ui.py", "desktop.py", "playback.py",
     "announcements.py", "emergency.py", "speech.py", "delivery_journal.py",
-    "errors.py", "compatibility.py", "release.py", "updates.py", "frozen_smoke.py", "program.py")
+    "errors.py", "compatibility.py", "release.py", "updates.py", "frozen_smoke.py", "program.py", "preparation.py", "mci_worker.py")
 
 
 def validate_profile(profile, python=None, windows=None, packager=None):

@@ -69,7 +69,7 @@ class PlayerView:
 
         self.cover = tk.Canvas(body, width=210, height=210, bg="#101923", highlightthickness=1,
                                highlightbackground="#35425A", takefocus=0)
-        self.cover.grid(row=0, column=0, rowspan=5, sticky="nw", padx=(0, 24))
+        self.cover.grid(row=0, column=0, rowspan=7, sticky="nw", padx=(0, 24))
         for line in range(15):
             points = []
             for x in range(0, 213, 3):
@@ -88,16 +88,29 @@ class PlayerView:
         self.artist_label.configure(anchor="w", justify="left")
         self.artist_label.grid(row=2, column=1, sticky="ew", pady=(3, 6))
         self.duration = tk.StringVar(value="Süre: —")
-        self.label(body, textvariable=self.duration, fg=MUTED, font=("Segoe UI", 9)).grid(row=3, column=1, sticky="w")
+        self.duration_label = self.label(body, textvariable=self.duration, fg=MUTED, font=("Segoe UI", 9))
+        self.duration_label.grid(row=3, column=1, sticky="w")
         self.flow_label = self.label(body, "Yayın akışı otomatik olarak devam ediyor.", fg=MUTED,
                                     font=("Segoe UI", 8), anchor="w", justify="left", wraplength=330)
         self.flow_label.configure(wraplength=180)
-        self.flow_label.grid(row=3, column=1, sticky="e", padx=(120, 0))
-        self.progress = ttk.Progressbar(body, orient="horizontal", mode="determinate", maximum=1, takefocus=False)
-        self.progress.grid(row=3, column=1, sticky="ew", pady=(22, 0))
+        self.flow_label.grid(row=5, column=1, sticky="ew", pady=(6, 0))
+        # Theme-independent elements prevent the native white progress trough.
+        progress_style = ttk.Style(root)
+        for element in ("trough", "pbar"):
+            name = "XRAS.Progress." + element
+            if name not in progress_style.element_names():
+                progress_style.element_create(name, "from", "clam", "Horizontal.Progressbar." + element)
+        progress_style.layout("XRAS.Horizontal.TProgressbar", [("XRAS.Progress.trough", {
+            "sticky": "nswe", "children": [("XRAS.Progress.pbar", {"side": "left", "sticky": "ns"})]})])
+        progress_style.configure("XRAS.Horizontal.TProgressbar", background=GOLD,
+                                 troughcolor="#35425A", bordercolor="#35425A",
+                                 lightcolor=GOLD, darkcolor=GOLD, borderwidth=0, thickness=6)
+        self.progress = ttk.Progressbar(body, orient="horizontal", mode="determinate", maximum=1,
+                                        takefocus=False, style="XRAS.Horizontal.TProgressbar")
+        self.progress.grid(row=4, column=1, sticky="ew", pady=(6, 0))
 
         volume_row = tk.Frame(body, bg=BACKGROUND)
-        volume_row.grid(row=4, column=1, sticky="ew", pady=(14, 7))
+        volume_row.grid(row=6, column=1, sticky="ew", pady=(6, 7))
         volume_row.columnconfigure(1, weight=1)
         self.label(volume_row, "Ses", fg=MUTED, font=("Segoe UI", 9)).grid(row=0, column=0, padx=(0, 10))
         self.volume = tk.DoubleVar(value=50)
@@ -121,10 +134,10 @@ class PlayerView:
         self.branch = tk.StringVar(value="Şube bilgisi yok")
         self.notice = tk.StringVar()
         self.program_status=tk.StringVar()
-        self.label(body,textvariable=self.program_status,fg=GOLD,font=('Segoe UI',8),anchor='w',width=1).grid(row=5,column=0,columnspan=2,sticky='ew')
+        self.label(body,textvariable=self.program_status,fg=GOLD,font=('Segoe UI',8),anchor='w',width=1).grid(row=7,column=0,columnspan=2,sticky='ew')
         self.notice_label = self.label(body, textvariable=self.notice, fg=MUTED, font=("Segoe UI", 9), wraplength=340, height=2, width=1)
         self.notice_label.configure(anchor="w", justify="left")
-        self.notice_label.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        self.notice_label.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(2, 0))
         footer = tk.Frame(root, bg=BACKGROUND, padx=24, pady=12)
         footer.grid(row=2, column=0, sticky="ew")
         footer.columnconfigure(0, weight=1)

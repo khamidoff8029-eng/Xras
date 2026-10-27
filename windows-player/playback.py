@@ -12,7 +12,13 @@ import re
 import math
 from pathlib import Path
 import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from collections import deque
+from contextlib import ExitStack
 from time import monotonic as lease_clock
+from time import perf_counter as measurement_clock
 
 from errors import PlayerError
 
@@ -70,6 +76,36 @@ class PlaybackStop(threading.Event):
         self.last_error = None
         self.progress_session = uuid.uuid4().hex
         self.progress_sequence = 0
+        self.music_wake = threading.Event()
+        self.navigation_available = False
+        self.navigation_id = None
+        self.transition = None
+        self.timing_events = deque(maxlen=128)
+        self.trace_hook = None
+
+    def trace(self, event, **fields):
+        record = {'event': event, 'at_monotonic': measurement_clock(), 'at_utc': datetime.now(timezone.utc).isoformat(), **fields}
+        self.timing_events.append(record)
+        if self.trace_hook:
+            try: self.trace_hook(record)
+            except (OSError, PlayerError): pass
+
+    def transition_phase(self, phase, track=None, **fields):
+        with self.audio_lock:
+            previous = self.transition or {}
+            if track is not None and previous.get('track_id')!=track.get('id'):
+                previous={**previous,'bytes_received':0,'bytes_total':None}
+            self.transition = {**previous, 'phase': phase, **fields}
+            if track is not None: self.transition['track_id'] = track.get('id')
+
+    def preparation_progress(self, track_id, size, total):
+        with self.audio_lock:
+            if self.transition and self.transition.get('track_id') == track_id and self.transition.get('phase') == 'preparing':
+                self.transition.update(bytes_received=size, bytes_total=total)
+
+    def wait_music(self, seconds):
+        self.music_wake.wait(seconds); self.music_wake.clear()
+        return self.is_set()
 
     def set_track(self, track):
         with self.audio_lock:
@@ -230,6 +266,8 @@ class PlaybackStop(threading.Event):
                 self.track_program_scope=controller.automation.get('scope')
                 self.track_playlist_id=controller.automation.get('playlist_id')
             position=controller.restore(track or {}) if controller else 0
+            if self.navigation:
+                self.navigation, self.navigation_waiting = None, True
             if callable(getattr(type(engine),'start_at',None)):
                 engine.start_at(path,self.output_volume(volume),position,self.paused)
             else:engine.start(path, self.output_volume(volume))
@@ -285,6 +323,7 @@ class PlaybackStop(threading.Event):
             return navigation
 
     def set(self):
+        self.music_wake.set()
         if self.program_controller:
             try:self.program_controller.checkpoint(True)
             except Exception:pass
@@ -316,57 +355,85 @@ class WindowsAudio:
         self.lock = threading.RLock()
         self.commands = None
         self.thread = None
-        self.dll = ctypes.WinDLL("winmm")
-        self.dll.mciSendStringW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
-        self.dll.mciSendStringW.restype = ctypes.c_uint
+        self.process = None
+        self.broken = False
+        self.command_timeout = 5
+        self.start_timings = {}
 
     def command(self, text):
         with self.lock:
+            if self.broken: raise PlayerError('MCI işçisi zaman aşımından sonra kapatıldı')
             if self.thread is None:
                 self.commands = queue.Queue()
                 self.thread = threading.Thread(target=self._audio_commands, daemon=True)
                 self.thread.start()
             done, result = threading.Event(), []
             self.commands.put((text, done, result))
-            done.wait()
+            if not done.wait(self.command_timeout):
+                self.broken = True
+                self._terminate_process()
+                raise PlayerError('MCI komutu zaman aşımına uğradı; ses işçisi kapatıldı')
             if isinstance(result[0], Exception):
                 raise result[0]
             return result[0]
 
     def _audio_commands(self):
-        # MCI aliases are thread-local: open/play/status/close must share an owner.
-        while True:
-            item = self.commands.get()
-            if item is None:
-                return
-            text, done, result = item
+        try:
+            command = [sys.executable,'--mci-worker'] if getattr(sys,'frozen',False) else [sys.executable,'-I','-u',str(Path(__file__).with_name('mci_worker.py'))]
+            self.process = subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                text=True,encoding='utf-8',bufsize=1,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            if self.broken: return
+            while True:
+                item = self.commands.get()
+                if item is None: return
+                text, done, result = item
+                try:
+                    if self.broken: raise PlayerError('MCI işçisi kapalı')
+                    self.process.stdin.write(json.dumps({'command':text})+'\n');self.process.stdin.flush()
+                    response=json.loads(self.process.stdout.readline())
+                    if not response.get('ok'):raise PlayerError('Windows ses motoru hatası (kod %s).'%response.get('error'))
+                    result.append(response['value'])
+                except Exception:
+                    result.append(PlayerError('MCI ses işlemi tamamlanamadı'))
+                finally:done.set()
+        finally:
+            self._terminate_process()
+
+    def _terminate_process(self):
+        process=getattr(self,'process',None)
+        if process is not None:
             try:
-                output = ctypes.create_unicode_buffer(128)
-                error = self.dll.mciSendStringW(text, output, len(output), None)
-                if error:
-                    raise PlayerError(f"Windows ses motoru hatası (kod {error}).")
-                result.append(output.value)
-            except Exception as exc:
-                result.append(exc)
+                if process.poll() is None: process.terminate()
+                process.wait(timeout=2)
+            except (OSError,subprocess.TimeoutExpired):
+                process.kill();process.wait(timeout=2)
             finally:
-                done.set()
+                for stream in (process.stdin,process.stdout):
+                    if stream:
+                        try:stream.close()
+                        except OSError:pass
 
     def start(self, path, volume):
         return self.start_at(path,volume,0,False)
 
     def start_at(self,path,volume,position,paused=False):
         with self.lock:
+            began=time.monotonic()
             self.close()
             try:
+                opened=time.monotonic()
                 self.command(f'open "{path.resolve()}" type mpegvideo alias {self.alias}')
+                open_ms=(time.monotonic()-opened)*1000
                 self.opened = True
                 self.command(f"set {self.alias} time format milliseconds")
                 self.set_volume(volume)
                 length=int(self.command(f"status {self.alias} length"))
                 position=max(0,min(int(position),max(0,length-1)))
                 self.suspended_start=bool(paused)
+                play_at=time.monotonic()
                 if paused:self.command(f"seek {self.alias} to {position}")
                 else:self.command(f"play {self.alias} from {position}")
+                self.start_timings={'open_ms':round(open_ms,2),'play_ms':round((time.monotonic()-play_at)*1000,2),'mci_total_ms':round((time.monotonic()-began)*1000,2)}
             except (PlayerError,ValueError,TypeError):
                 self.close()
                 raise
@@ -411,13 +478,13 @@ class WindowsAudio:
             try:
                 if self.opened:
                     try:
-                        self.command(f"close {self.alias}")
+                        if not getattr(self,'broken',False):self.command(f"close {self.alias}")
                     finally:
                         self.opened = False
             finally:
                 if self.thread is not None:
                     self.commands.put(None)
-                    self.thread.join()
+                    self.thread.join(timeout=2)
                     self.thread = None
 
 
@@ -451,7 +518,9 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                 announcement_thread = threading.Thread(target=run_announcements,
                     args=(client, stop, emit, engine_factory), daemon=True)
                 announcement_thread.start()
-        with tempfile.TemporaryDirectory(prefix="xras-audio-") as directory:
+        with tempfile.TemporaryDirectory(prefix="xras-audio-") as directory, ExitStack() as resources:
+            preparer = client.prepare_tracks(directory, stop) if callable(getattr(type(client),'prepare_tracks',None)) else None
+            if preparer: resources.callback(preparer.close)
             while not stop.is_set():
                 played = False
                 cycle_failed = False
@@ -485,6 +554,12 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                             stop.next_track_title = None
                             stop.next_track_id = None
                     index = 0
+                    if isinstance(stop, PlaybackStop):
+                        stop.navigation_available = bool(tracks)
+                        if stop.navigation and tracks:
+                            anchor = next((i for i,t in enumerate(tracks) if t['id']==stop.track_id),0)
+                            index = (anchor + (-1 if stop.navigation=='previous' else 1)) % len(tracks)
+                            stop.navigation, stop.navigation_waiting = None, True
                     if isinstance(stop,PlaybackStop) and stop.program_controller and stop.program_controller.resume_pending:
                         resume_id=stop.program_controller.store.get('intent',{}).get('track_id')
                         index=next((i for i,t in enumerate(tracks) if t.get('id')==resume_id),0)
@@ -503,9 +578,19 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                         navigation = None
                         report("idle", volume=volume)
                         try:
+                            if preparer:
+                                stop.transition_phase('preparing', track)
+                                path = preparer.get(track)
+                                if lease_clock() >= verified_until: raise PlayerError('Yayın yetkisi süresi doldu',403)
+                                if stop.navigation and not stop.navigation_waiting:
+                                    index = (index-2 if stop.navigation=='previous' else index) % len(tracks)
+                                    stop.navigation, stop.navigation_waiting = None, True
+                                    continue
                             cache_key = hashlib.sha256(json.dumps(track, sort_keys=True).encode()).hexdigest()
                             cached = audio_cache.get(cache_key)
-                            if cached and cached.exists():
+                            if preparer:
+                                pass
+                            elif cached and cached.exists():
                                 path = Path(directory) / (str(track["id"]) + cached.suffix)
                                 shutil.copyfile(cached, path)
                             else:
@@ -524,12 +609,20 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                             if stop.is_set():
                                 break
                             if isinstance(stop, PlaybackStop):
+                                stop.transition_phase('opening', track)
+                                stop.trace('mci_start', track_id=track['id'], command_id=stop.navigation_id)
                                 if not stop.start_audio(engine, path, config["volume"],track):
                                     break
                             else:
                                 engine.start(path, config["volume"])
                             played = True
+                            if preparer and not stop.paused and not engine.audible(): raise PlayerError('MCI oynatma başlangıcını doğrulamadı')
                             if isinstance(stop, PlaybackStop): stop.set_track(track)
+                            if preparer:
+                                if not stop.paused and not engine.audible(): raise PlayerError('MCI oynatma başlangıcını doğrulamadı')
+                                stop.transition_phase('paused' if stop.paused else 'playing', track)
+                                stop.trace('music_started', track_id=track['id'], command_id=stop.navigation_id, **getattr(engine,'start_timings',{}))
+                                preparer.window(track,tracks[index % len(tracks)],tracks[(index-2) % len(tracks)])
                             report("playing", track.get("id"), volume)
                             emit("track", {"title": str(track.get("title") or "İsimsiz parça"),
                                            "artist": str(track.get("artist") or "Sanatçı bilgisi yok"), "duration": track_duration_label(track)})
@@ -540,12 +633,22 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                                     with stop.audio_lock:
                                         navigation = stop.navigation
                                     if navigation:
-                                        break
+                                        if not preparer: break
+                                        target = tracks[(index-2) % len(tracks)] if navigation=='previous' else tracks[index % len(tracks)]
+                                        try:
+                                            if preparer.ready(target): break
+                                            stop.transition_phase('preparing', target)
+                                        except PlayerError as exc:
+                                            if exc.status in (401,403): raise
+                                            stop.navigation,stop.navigation_result = None,'failed'
+                                            stop.transition_phase('failed',target)
+                                        navigation = None
+                                if preparer and preparer.fatal: raise preparer.fatal
                                 if lease_clock() >= verified_until:
                                     raise PlayerError("Yayın yetkisi ağ kesintisinde yenilenemedi; yeniden bağlanma bekleniyor.")
                                 if isinstance(stop, PlaybackStop):
                                     report("idle" if stop.paused else "playing", track.get("id"), stop.current_volume())
-                                if stop.wait(poll_seconds):
+                                if (stop.wait_music(poll_seconds) if preparer else stop.wait(poll_seconds)):
                                     break
                                 if time.monotonic() - checked >= 30:
                                     # Recheck authorization/active playlist without blocking heartbeat.
@@ -585,6 +688,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                                 if isinstance(stop, PlaybackStop):
                                     navigation = stop.end_audio(engine)
                                     if navigation == "previous": index = (index - 2) % len(tracks)
+                                    if preparer and navigation=='next' and index==len(tracks): index=0
                                 else:
                                     engine.close()
                             except Exception:
@@ -592,12 +696,12 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                                 emit("music", "Ses kaynağı temizlenemedi; tekrar denenecek.")
                                 report("retrying", error="playback")
                             finally:
-                                if path:
+                                if path and not preparer:
                                     path.unlink(missing_ok=True)
                         if refresh_playlist:
                             break
                         if (isinstance(stop, PlaybackStop) and not stop.is_set() and not cycle_failed
-                                and (playlist.get("playlist") or {}).get("album_ids")):
+                                and (playlist.get("playlist") or {}).get("album_ids") and not (preparer and navigation)):
                             # Album membership can change while a long file plays.
                             # Refresh only at a track boundary, without restarting it.
                             try:
@@ -616,7 +720,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                         if not cycle_failed:
                             report("retrying", error="no_tracks")
                         emit("music", "Uygun parça yok veya erişilemiyor; tekrar denenecek.")
-                        stop.wait(retry_seconds)
+                        stop.wait_music(retry_seconds) if preparer else stop.wait(retry_seconds)
                     elif not stop.is_set():
                         stop.wait(poll_seconds)
                 except Exception as exc:
@@ -627,7 +731,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                         report("error", error="authorization")
                         stop.set()
                         break
-                    stop.wait(retry_seconds)
+                    stop.wait_music(retry_seconds) if preparer else stop.wait(retry_seconds)
     except Exception:
         final_status = "Müzik servisi durdu; bağlantıyı yeniden başlatın."
         report("error", error="unexpected")
