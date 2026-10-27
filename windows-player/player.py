@@ -65,6 +65,14 @@ class Client:
         self.live_deliveries = set()
         self.music_ack = None
         self.music_deadline = 0
+        self.progress_protocol = None
+        self.program_store = None
+        self.program_controller = None
+        self.program_root = None
+        self._program_lock = threading.RLock()
+        self._warning_attempt = 0
+        self.offline_revoked = False
+        self.program_wire_supported = False
 
     def report_playback(self, state, track_id=None, volume=None, error=None):
         # Only enums/IDs/numbers leave the process; never exception text or paths.
@@ -89,6 +97,7 @@ class Client:
                 result = json.loads(response.read())
         except HTTPError as exc:
             exc.close()
+            if exc.code in (401,403) and (path in ('/player/config','/player/playlist','/player/heartbeat','/player/music-command','/player/music-command/poll') or (path.startswith('/player/music-command/') and path.endswith('/ack'))):self.revoke_offline()
             messages = {401: "Cihaz anahtarı geçersiz veya yetkisiz.",
                         403: "Cihaz, müşteri veya şube pasif. Panelden kontrol edin."}
             raise PlayerError(messages.get(exc.code, f"Backend HTTP {exc.code} hatası."), exc.code) from None
@@ -104,17 +113,82 @@ class Client:
         return result
 
     def config(self):
-        result = self.request("/player/config")
+        try:result = self.request("/player/config")
+        except PlayerError as exc:
+            if exc.status in (401,403):raise
+            result=self.cached_program('config')
+            if result is None:raise
+            result={**result,'offline_cache':True}
         if not isinstance(result.get("device_id"), str) or not result["device_id"] or not isinstance(result.get("name"), str) or type(result.get("volume")) is not int or not 0 <= result["volume"] <= 100:
             raise PlayerError("Cihaz config yanıtı geçersiz.")
         if self.playback_stop: self.playback_stop.sync_volume(result["volume"], result.get("volume_revision"))
+        if self.program_store is not None:self.setup_program(result)
         return result
+
+    def program_path(self):
+        directory=self.program_root or Settings().path.parent
+        scope=hashlib.sha256((self.base+':'+self.key).encode()).hexdigest()[:32]
+        return directory/('program-'+scope+'.bin')
+
+    def revoke_offline(self):
+        self.offline_revoked=True
+        try:
+            from program import ProgramStore
+            if self.program_store is None and self.program_path().is_file():self.program_store=ProgramStore(self.program_path())
+            if self.program_store:self.program_store.put('revoked',{'value':True})
+        except (OSError,PlayerError):pass  # A failed cache write also blocks subsequent cache startup.
+
+    def cached_program(self,key):
+        from datetime import datetime,timezone
+        from program import ProgramStore
+        if self.offline_revoked:return None
+        if self.program_store is None:
+            if not self.program_path().is_file():return None
+            self.program_store=ProgramStore(self.program_path())
+        if self.program_store.get('revoked',{}).get('value'):return None
+        config=self.program_store.get('config',{})
+        try:
+            expiry=datetime.fromisoformat(config['automation']['offline_valid_until'])
+            if datetime.now(timezone.utc)>=expiry:return None
+        except (KeyError,ValueError,TypeError):return None
+        return self.program_store.get(key)
+
+    def setup_program(self,config):
+        from datetime import datetime,timezone,timedelta
+        from program import ProgramStore,Controller,DEFAULT
+        with self._program_lock:
+            if self.program_store is None:self.program_store=ProgramStore(self.program_path())
+            if not config.get('offline_cache'):
+                self.offline_revoked=False;self.program_store.put('revoked',{'value':False})
+            self.program_wire_supported=bool(config.get('program_wire_supported','automation' in config))
+            config['program_wire_supported']=self.program_wire_supported
+            if not config.get('automation'):
+                config['automation']={'program':dict(DEFAULT),'calendar':{'days':{}},'scope':config.get('device_id',''),
+                    'offline_valid_until':(datetime.now(timezone.utc)+timedelta(seconds=config.get('valid_for_seconds',300))).isoformat()}
+            auto={**config['automation'],'playlist_id':config.get('current_playlist_id')}
+            remaining=max(0,int((datetime.fromisoformat(auto['offline_valid_until'])-datetime.now(timezone.utc)).total_seconds()))
+            if not (config.get('playlist') or {}).get('schedule_expires_at'):config['valid_for_seconds']=remaining
+            self.program_store.put('config',config)
+            if self.playback_stop:
+                if self.program_controller:self.program_controller.update(auto)
+                else:self.program_controller=Controller(self.playback_stop,self.program_store,auto,self)
+            warning=auto.get('warning_audio')
+        if warning and monotonic()-self._warning_attempt>=60:
+            self._warning_attempt=monotonic()
+            if not self.program_store.cached('announcement',warning['id']):
+                import tempfile
+                try:
+                    with tempfile.TemporaryDirectory(prefix='xras-warning-cache-') as directory:
+                        self.download_announcement(warning,directory,self.playback_stop)
+                except (PlayerError,OSError):pass
 
     def initialize_journal(self, config, directory=None):
         from delivery_journal import DeliveryJournal
         directory = Path(directory) if directory else Settings().path.parent
         scope = hashlib.sha256((self.base + ":" + config["device_id"]).encode()).hexdigest()[:24]
         if self.journal is None: self.journal = DeliveryJournal(directory / ("deliveries-" + scope + ".bin"))
+        self.program_root=directory
+        self.setup_program(config)
 
     def recover_deliveries(self):
         if self.journal is None: return
@@ -180,10 +254,20 @@ class Client:
                     with self.playback_stop.audio_lock:
                         self.playback_stop.navigation = None
                         self.playback_stop.navigation_waiting = False
-            self.request("/player/music-command/" + cid + "/ack", {"status": status})
+            self.send_music_ack(cid, status)
             self.music_ack = None
             self.playback_stop.navigation_result = None
-        command = self.request("/player/music-command").get("command")
+        if self.progress_protocol is False:
+            result = self.request("/player/music-command")
+        else:
+            try:
+                result = self.request("/player/music-command/poll", self.music_sample())
+                self.progress_protocol = result.get("progress_supported") is True
+            except PlayerError as exc:
+                if exc.status not in (404, 405): raise
+                self.progress_protocol = False
+                result = self.request("/player/music-command")
+        command = result.get("command")
         if not command: return
         status = "failed"
         stop = self.playback_stop
@@ -192,7 +276,8 @@ class Client:
                 action = command["action"]
                 if stop.is_set(): raise PlayerError("Player stopped")
                 if action in ("play", "pause"):
-                    if stop.paused != (action == "pause"): stop.toggle_pause()
+                    stop.set_manual_pause(action == 'pause')
+                    if action=='play' and stop.policy_paused:raise PlayerError('Program müziği kapalı tutuyor')
                 elif action in ("next", "previous"):
                     if not stop.active_audio or stop.navigation: raise PlayerError("Music unavailable")
                     stop.navigation = action
@@ -205,17 +290,37 @@ class Client:
         except Exception:
             pass
         self.music_ack = (command["id"], status)
-        self.request("/player/music-command/" + command["id"] + "/ack", {"status": status})
+        self.send_music_ack(command["id"], status)
         self.music_ack = None
 
+    def send_music_ack(self, cid, status):
+        body = {"status": status}
+        if self.progress_protocol and self.playback_stop:
+            body["progress"] = self.music_sample()
+        self.request("/player/music-command/" + cid + "/ack", body)
+
+    def music_sample(self):
+        sample=self.playback_stop.progress_snapshot()
+        if not self.program_wire_supported:
+            sample.pop('program_phase',None);sample.pop('program_status',None)
+        return sample
+
     def playlist(self):
-        result = self.request("/player/playlist")
+        try:result = self.request("/player/playlist")
+        except PlayerError as exc:
+            if exc.status in (401,403):raise
+            result=self.cached_program('playlist')
+            if result is None:raise
+            config=self.program_store.get('config',{})
+            if (result.get('playlist') or {}).get('id')!=config.get('current_playlist_id'):
+                raise PlayerError('Önbellek playlist güncel yayın yetkisiyle eşleşmiyor.') from None
         if not isinstance(result.get("tracks"), list) or (result.get("playlist") is not None and not isinstance(result["playlist"], dict)):
             raise PlayerError("Playlist yanıtı geçersiz.")
+        if self.program_store:self.program_store.put('playlist',result)
         return result
 
     def download_track(self, track, directory, stop):
-        return self.download_audio(track, directory, stop, "track")
+        return self.download_cached_audio(track,directory,stop,'track')
 
     def announcements(self):
         result = self.request("/player/announcements")
@@ -237,7 +342,29 @@ class Client:
         return result["claimed"]
 
     def download_announcement(self, event, directory, stop):
-        return self.download_audio(event, directory, stop, "announcement")
+        return self.download_cached_audio(event,directory,stop,'announcement')
+
+    def download_cached_audio(self,track,directory,stop,kind):
+        import shutil
+        tid=track.get('id')
+        if not isinstance(tid,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',tid) or track.get('stream_url')!='/api/audio/'+kind+'/'+tid:
+            return self.download_audio(track,directory,stop,kind)
+        store=self.program_store
+        if self.offline_revoked or (store and store.get('revoked',{}).get('value')):raise PlayerError('Çevrimdışı yayın yetkisi kaldırılmış',403)
+        cached=store.cached(kind,tid) if store else None
+        if cached:
+            suffix=store.get('media:'+kind+':'+tid,{}).get('suffix','.mp3')
+            if suffix not in ('.mp3','.wav','.m4a','.ogg','.aac'):suffix='.mp3'
+            path=Path(directory)/(tid+suffix)
+            if stop.is_set():raise PlayerError('İndirme durduruldu')
+            try:os.link(str(cached),str(path))
+            except OSError:shutil.copyfile(cached,path)
+            return path
+        path=self.download_audio(track,directory,stop,kind)
+        if store:
+            try:store.keep(kind,tid,path)
+            except OSError:pass
+        return path
 
     def download_audio(self, track, directory, stop, kind):
         tid = track.get("id")
@@ -376,9 +503,10 @@ def run_music_commands(client, stop, shutdown, emit, interval=MUSIC_COMMAND_SECO
 def run_session(client, stop, emit, save=None, interval=HEARTBEAT_SECONDS):
     shutdown = threading.Event()
     worker = None
+    policy_worker = None
 
     def session_event(kind, value):
-        nonlocal worker
+        nonlocal worker,policy_worker
         # Start only after successful device configuration and credential save.
         if (kind == "config" and worker is None and not stop.is_set()
                 and callable(getattr(type(client), "poll_music_command", None))
@@ -386,12 +514,17 @@ def run_session(client, stop, emit, save=None, interval=HEARTBEAT_SECONDS):
             worker = threading.Thread(target=run_music_commands,
                 args=(client, stop, shutdown, emit), daemon=True)
             worker.start()
+        if kind=='config' and policy_worker is None and isinstance(client,Client) and client.program_controller:
+            policy_worker=threading.Thread(target=client.program_controller.run,args=(shutdown,),daemon=True)
+            policy_worker.start()
         emit(kind, value)
 
     try:
         _run_session(client, stop, session_event, save, interval)
     finally:
         shutdown.set()
+        if policy_worker is not None:
+            stop.set();policy_worker.join()
         if worker is not None:
             # The parent is tracked by App's Exit drain; do not orphan a worker
             # or let an in-flight old command affect a replacement session.
@@ -661,6 +794,10 @@ class App:
             if presentation and presentation != getattr(self, "last_presentation", None):
                 self.view.music_event("track", {"title": presentation[0], "artist": presentation[1] or "Sanatçı bilgisi yok", "duration": presentation[2]})
                 self.last_presentation = presentation
+            if ((self.stop.active_audio or self.stop.program_controller is not None)
+                    and monotonic() - getattr(self, "last_progress_update", 0) >= 1):
+                self.view.music_event("progress", self.stop.progress_snapshot())
+                self.last_progress_update = monotonic()
         self.poll_id = self.root.after(100, self.poll)
 
     def toggle_autostart(self):

@@ -187,13 +187,16 @@ class UploadLimitMiddleware:
             b"content-type", b""
         ).lower()
 
-        if not content_type.startswith(b"multipart/form-data"):
+        is_progress = scope.get("path") == "/api/player/music-command/poll"
+        if not content_type.startswith(b"multipart/form-data") and not is_progress:
             return await self.app(scope, receive, send)
 
         path = scope.get("path", "")
         is_music_upload = path == "/api/tracks/upload"
 
-        if is_music_upload:
+        if is_progress:
+            max_bytes, seconds = 4096, 5
+        elif is_music_upload:
             max_bytes = MAX_MUSIC_UPLOAD_BODY
             seconds = MUSIC_UPLOAD_SECONDS
 
@@ -208,7 +211,7 @@ class UploadLimitMiddleware:
             seconds = self.seconds
 
         limit_message = (
-            f"Upload request exceeds {max_bytes // (1024 * 1024)} MiB"
+            "Progress request exceeds 4096 bytes" if is_progress else f"Upload request exceeds {max_bytes // (1024 * 1024)} MiB"
         )
 
         length = headers.get(b"content-length")

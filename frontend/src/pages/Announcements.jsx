@@ -1,3 +1,4 @@
+import AutomationPanel from "../components/AutomationPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -134,6 +135,7 @@ export default function Announcements() {
 
   return (
     <div className="space-y-6">
+      <AutomationPanel />
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Anonslar & Sesli Mesajlar</h1>

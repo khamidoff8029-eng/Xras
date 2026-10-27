@@ -32,9 +32,14 @@ class PilotProtocolTests(unittest.TestCase):
         self.assertEqual((body['current_track_title'],body['current_track_artist']),('Song','Artist'))
         self.assertNotIn('duration',body)
         self.assertNotIn('duration_seconds',body)
+        self.assertNotIn('position_ms',body)  # Keep the old heartbeat contract intact.
         self.assertEqual(client.request.call_count, 1)  # Commands have their own consumer.
         client.poll_music_command()
-        self.assertEqual(client.request.call_args_list[1].args[0],'/player/music-command')
+        poll = client.request.call_args_list[1]
+        self.assertEqual(poll.args[0],'/player/music-command/poll')
+        self.assertEqual(poll.args[1]['track_id'],'track')
+        self.assertIn('position_ms',poll.args[1])
+        self.assertEqual(client.request.call_count,2)  # Position shares the command request.
 
     def test_no_handler_does_not_claim_capability(self):
         client = Client('http://127.0.0.1:1','synthetic-only')
@@ -44,17 +49,27 @@ class PilotProtocolTests(unittest.TestCase):
 
     def test_ui_poll_tracks_remote_volume_and_metadata_without_restart(self):
         stop=PlaybackStop();stop.backend_volume=50;stop.active_audio=True
+        engine=Mock();stop.bind(engine)
         stop.set_track({'id':'a','title':'Song','artist':'Artist','duration':'3:24'})
         view=Mock();app=SimpleNamespace(stop=stop,view=view,root=Mock(),events=queue.Queue(),poll=Mock())
-        App.poll(app)
+        with patch('player.monotonic',return_value=10): App.poll(app)
         view.sync_volume.assert_called_with(50)
-        self.assertEqual(view.music_event.call_args.args[1]['duration'],'3:24')
+        tracks=[c.args[1] for c in view.music_event.call_args_list if c.args[0]=='track']
+        self.assertEqual(len(tracks),1)
+        self.assertEqual(tracks[0]['duration'],'3:24')
+        self.assertEqual([c.args[0] for c in view.music_event.call_args_list],['track','progress'])
         view.music_event.reset_mock()
         stop.set_local_volume(27);stop.track_title='Edited'
-        App.poll(app)
+        with patch('player.monotonic',return_value=10.5): App.poll(app)
         view.sync_volume.assert_called_with(27)
         self.assertEqual(view.music_event.call_args.args[1]['title'],'Edited')
-        view.music_event.reset_mock();App.poll(app);view.music_event.assert_not_called()
+        view.music_event.reset_mock()
+        with patch('player.monotonic',return_value=10.75): App.poll(app)
+        view.music_event.assert_not_called()
+        with patch('player.monotonic',return_value=11): App.poll(app)
+        self.assertEqual(view.music_event.call_count,1)
+        self.assertEqual(view.music_event.call_args.args[0],'progress')
+        engine.start.assert_not_called()
 
     def test_stopped_session_does_not_repaint_old_metadata(self):
         stop=PlaybackStop();stop.set();view=Mock()

@@ -62,6 +62,7 @@ def metadata(data, name, ext, info):
 
 
 class TrackMetadataUpdate(BaseModel):
+    album_id: Optional[StrictStr] = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     model_config = ConfigDict(extra="forbid")
     title: Optional[StrictStr] = Field(default=None, min_length=1, max_length=MAX_TEXT)
     artist: Optional[StrictStr] = Field(default=None, max_length=MAX_TEXT)

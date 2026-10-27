@@ -56,6 +56,7 @@ class PlayerActiveScopeTests(unittest.TestCase):
         self.db.devices.update_one = AsyncMock()
         self.db.customers.find_one = AsyncMock(return_value={"active": True})
         self.db.branches.find_one = AsyncMock(return_value={"active": True})
+        self.db.automation_calendars.find_one = AsyncMock(return_value=None)
         self.db.playlists.find_one = AsyncMock(return_value={
             "id": "playlist", "customer_id": "customer", "active": True, "track_ids": ["track"]})
         self.db.tracks.find.return_value.to_list = AsyncMock(return_value=[{
@@ -77,6 +78,7 @@ class PlayerActiveScopeTests(unittest.TestCase):
                 self.assertEqual(asyncio.run(request(path, method))[0], 403)
         self.db.devices.update_one.assert_not_awaited()
         self.db.playlists.find_one.assert_not_awaited()
+        self.db.automation_calendars.find_one.assert_not_awaited()
         self.db.tracks.find.assert_not_called()
         self.db.announcements.find.assert_not_called()
         self.db.__getitem__.return_value.find_one.assert_not_awaited()

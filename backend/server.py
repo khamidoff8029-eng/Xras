@@ -44,6 +44,9 @@ from relationships import current_session, SessionDatabase, relationship_write
 import storage_lifecycle
 import broadcast_engine
 import operations
+import albums
+import automation
+from release_info import VERSION, release_identity
 from operations import audited
 import hashlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -56,7 +59,7 @@ except Exception:
     raise RuntimeError("MongoDB connection configuration is invalid") from None
 db = client[os.environ['DB_NAME']]
 
-app = FastAPI(title="Xras API")
+app = FastAPI(title="Xras API", version=VERSION)
 
 
 @app.exception_handler(RequestValidationError)
@@ -558,18 +561,21 @@ async def lock_customer_for_write(customer_id: str, session):
         raise HTTPException(status_code=404, detail="Müşteri bulunamadı")
 
 async def insert_customer_document(collection: str, doc: dict):
-    if current_session.get() is not None:
+    async def validate_links():
         await storage_lifecycle.assert_attachable(globals(), doc.get("storage_path"))
+        if collection == "tracks": await albums.require_album(globals(), doc.get("album_id"), doc["customer_id"])
+    if current_session.get() is not None:
+        await validate_links()
         return await scoped_db()[collection].insert_one(dict(doc))
     if not await customer_transactions_supported():
         # Standalone deployments retain creates, but customer deletion is disabled.
         await require_customer(doc["customer_id"])
-        await storage_lifecycle.assert_attachable(globals(), doc.get("storage_path"))
+        await validate_links()
         return await getattr(db, collection).insert_one(dict(doc))
 
     async def insert(session):
         await lock_customer_for_write(doc["customer_id"], session)
-        await storage_lifecycle.assert_attachable(globals(), doc.get("storage_path"))
+        await validate_links()
         # PyMongo may add _id to its input; each transaction retry gets a fresh copy.
         return await scoped_db()[collection].insert_one(dict(doc), session=session)
 
@@ -736,6 +742,7 @@ class PlaylistIn(BaseModel):
     genre: Optional[str] = ""
     cover_hue: int = 210
     track_ids: List[str] = []
+    album_ids: List[StrictStr] = Field(default_factory=list, max_length=500)
     active: bool = True
     customer_id: Optional[str] = None
 
@@ -1028,7 +1035,7 @@ async def delete_customer(cid: str, user: dict = Depends(require_xras)):
             raise HTTPException(status_code=409, detail="Müşteriye atanmış cihaz var. Önce cihazı kaldırın.")
         await scoped_db().files.update_many({"customer_id": cid}, {"$set": {"is_deleted": True}}, session=session)
         await scoped_db().branches.delete_many({"customer_id": cid}, session=session)
-        for collection in ("playlists", "tracks", "announcements", "schedules", "broadcast_deliveries", "emergency_requests", "emergency_months", "publication_targets"):
+        for collection in ("playlists", "albums", "automation_calendars", "tracks", "announcements", "schedules", "broadcast_deliveries", "emergency_requests", "emergency_months", "publication_targets"):
             await scoped_db()[collection].delete_many({"customer_id": cid}, session=session)
         managers = await scoped_db().users.find(
             {"customer_id": cid, "role": "manager"}, {"_id": 0, "email": 1}, session=session
@@ -1321,6 +1328,7 @@ async def upload_track(
     customer_id: str = Form(""),
     user: dict = Depends(get_current_user),
     album: Annotated[Optional[str], Form()] = None,
+    album_id: Annotated[Optional[str], Form()] = None,
 ):
     cid = resolve_customer_id(user, customer_id or None)
     await require_customer(cid)
@@ -1330,11 +1338,12 @@ async def upload_track(
         overrides = TrackMetadataUpdate(**overrides).model_dump(exclude_unset=True)
     except ValidationError:
         raise HTTPException(422, "Parça adı, sanatçı ve albüm en fazla 120 karakter olmalı") from None
+    await albums.require_album(globals(), album_id, cid)
     tid = secrets.token_hex(8)
     meta = await save_audio_upload(file, cid, "track", tid)
     detected = meta.pop("detected_metadata", {})
     doc = {
-        "id": tid, "customer_id": cid, **detected, **overrides,
+        "id": tid, "customer_id": cid, **detected, **overrides, **({"album_id": album_id} if album_id else {}),
         **meta, "created_at": now_iso(),
     }
     try:
@@ -1362,6 +1371,7 @@ async def preview_track_metadata(file: UploadFile = File(...), user: dict = Depe
 async def update_track_metadata(tid: str, body: TrackMetadataUpdate, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("tracks", tid, user)
     values = body.model_dump(exclude_unset=True)
+    if "album_id" in values: await albums.require_album(globals(), values["album_id"], doc["customer_id"])
     if not values: raise HTTPException(422, "Değiştirilecek bilgi gerekli")
     await scoped_db().tracks.update_one({"id": tid, "customer_id": doc["customer_id"]}, {"$set": values})
     current = {**doc, **values}
@@ -1387,18 +1397,14 @@ async def delete_track(tid: str, user: dict = Depends(get_current_user)):
 async def list_playlists(customer_id: Optional[str] = None, user: dict = Depends(get_current_user), limit: PageLimit = None, offset: PageOffset = 0, response: Response = None):
     q = tenant_query(user, {"customer_id": customer_id} if (user["role"] == "xras" and customer_id) else {})
     playlists = await list_page(db.playlists, q, {"_id": 0}, limit, offset, response)
-    for p in playlists:
-        p["track_count"] = len(p.get("track_ids", []))
+    await albums.annotate_playlist_counts(globals(), playlists)
     return playlists
 
 @api_router.get("/playlists/{pid}")
 async def get_playlist(pid: str, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("playlists", pid, user)
-    track_ids = doc.get("track_ids", [])
-    tracks = await db.tracks.find({"id": {"$in": track_ids}, "customer_id": doc["customer_id"]}, {"_id": 0}).to_list(None)
-    order = {tid: i for i, tid in enumerate(track_ids)}
-    doc["tracks"] = sorted(tracks, key=lambda t: order.get(t["id"], 999))
-    doc["track_count"] = len(track_ids)
+    doc["tracks"] = await albums.resolved_tracks(globals(), doc)
+    doc["track_count"] = len(doc["tracks"])
     return doc
 
 @api_router.post("/playlists", status_code=201)
@@ -1406,6 +1412,7 @@ async def get_playlist(pid: str, user: dict = Depends(get_current_user)):
 @audited(globals(), "playlists")
 async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_user)):
     cid = resolve_customer_id(user, body.customer_id)
+    await verify_customer_refs("albums", cid, body.album_ids, "album")
     await verify_customer_refs("tracks", cid, body.track_ids, "parça")
     doc = {"id": secrets.token_hex(8), "customer_id": cid, **body.model_dump(exclude={"customer_id"}), "created_at": now_iso()}
     await insert_customer_document("playlists", doc)
@@ -1418,6 +1425,8 @@ async def create_playlist(body: PlaylistIn, user: dict = Depends(get_current_use
 async def update_playlist(pid: str, body: PlaylistUpdateIn, user: dict = Depends(get_current_user)):
     doc = await get_tenant_doc("playlists", pid, user)
     upd = body.model_dump(exclude={"customer_id"}, exclude_unset=True)
+    if "album_ids" in upd:
+        await verify_customer_refs("albums", doc["customer_id"], upd["album_ids"], "album")
     if "track_ids" in upd:
         await verify_customer_refs("tracks", doc["customer_id"], upd["track_ids"], "parça")
     await scoped_db().playlists.update_one({"id": doc["id"]}, {"$set": upd})
@@ -1753,6 +1762,7 @@ async def player_config(device: dict = Depends(get_device_by_key)):
     if playlist and playlist.get("schedule_expires_at"):
         valid_for = max(1, min(300, int((datetime.fromisoformat(playlist["schedule_expires_at"]) - datetime.now(timezone.utc)).total_seconds())))
     return {
+        "automation": await automation.effective(globals(), device),
         "device_id": device["id"], "name": device["name"],
         "volume": device.get("volume", 50), "current_playlist_id": playlist["id"] if playlist else None,
         "playlist": playlist,
@@ -1774,11 +1784,9 @@ async def player_playlist(device: dict = Depends(get_device_by_key)):
     pl, schedule_id = await effective_playlist(device)
     if not pl or not pl.get("active"):
         return {"playlist": None, "tracks": []}
-    track_ids = pl.get("track_ids", [])
-    tracks = await db.tracks.find({"id": {"$in": track_ids}, "customer_id": device["customer_id"]}, {"_id": 0}).to_list(None)
-    order = {tid: i for i, tid in enumerate(track_ids)}
+    tracks = await albums.resolved_tracks(globals(), pl)
     out = []
-    for t in sorted(tracks, key=lambda t: order.get(t["id"], 999)):
+    for t in tracks:
         t["stream_url"] = f"/api/audio/track/{t['id']}" if t.get("has_file") else None
         out.append(t)
     return {"playlist": pl, "tracks": out, "schedule_id": schedule_id}
@@ -1896,7 +1904,11 @@ async def player_announcements(device: dict = Depends(get_device_by_key)):
 
 @api_router.get("/")
 async def root():
-    return {"message": "Xras API is running", "version": "1.0.0"}
+    return {"message": "Xras API is running", **release_identity()}
+
+@api_router.get("/release")
+async def public_release():
+    return release_identity()
 
 # ---------- seeding ----------
 
@@ -1934,7 +1946,7 @@ async def seed():
     await db.login_attempts.create_index("identifier", unique=True, name="login_identifier_unique")
     await db.login_attempts.create_index("locked_until", expireAfterSeconds=0)
     # Additive non-unique indexes; existing unique/partial-unique rules stay intact.
-    for collection in ("branches", "devices", "tracks", "playlists", "announcements", "schedules", "files"):
+    for collection in ("branches", "devices", "tracks", "albums", "playlists", "announcements", "schedules", "files"):
         await ensure_query_index(db[collection], [("customer_id", 1), ("id", 1)], "tenant_id_page")
     await ensure_query_index(db.users, [("customer_id", 1), ("role", 1), ("active", 1)], "tenant_managers")
     await ensure_query_index(db.devices, [("customer_id", 1), ("current_playlist_id", 1)], "tenant_playlist_assignment")
@@ -1946,6 +1958,8 @@ async def seed():
     await ensure_query_index(db.storage_gc, "storage_path", "gc_path")
     await ensure_query_index(db.broadcast_deliveries, [("customer_id", 1), ("device_id", 1)], "tenant_delivery_device")
     await db.broadcast_deliveries.create_index("expires_at", expireAfterSeconds=0, name="delivery_expiry")
+    await db.albums.create_index("id", unique=True)
+    await ensure_query_index(db.tracks, [("customer_id", 1), ("album_id", 1), ("created_at", 1)], "tenant_album_tracks")
     await operations.ensure_indexes(globals())
     await ensure_query_index(db.emergency_requests, [("device_id", 1), ("month", 1), ("status", 1), ("hold_until", 1)], "device_month_holds")
     await ensure_query_index(db.emergency_requests, [("customer_id", 1), ("device_id", 1)], "tenant_emergency_requests")
@@ -2119,6 +2133,8 @@ from player_controls import install as install_player_controls
 install_player_controls(globals(), api_router)
 from music_controls import install as install_music_controls
 install_music_controls(globals(), api_router)
+automation.install(globals(), api_router)
+albums.install(globals(), api_router)
 operations.install(globals(), api_router)
 app.include_router(api_router)
 

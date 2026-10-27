@@ -5,6 +5,7 @@ from uuid import uuid4
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, StrictInt, Field
 from operations import audited
+from playback_progress import ProgressSample, save_progress
 
 
 class MusicCommand(BaseModel):
@@ -16,6 +17,7 @@ class MusicCommand(BaseModel):
 class MusicAck(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["applied", "failed"]
+    progress: Optional[ProgressSample] = None
 
 
 def install(api, router):
@@ -64,6 +66,8 @@ def install(api, router):
 
     @router.post("/player/music-command/{cid}/ack")
     async def ack(cid: str, body: MusicAck, device: dict = Depends(api["get_device_by_key"])):
+        if body.progress is not None:
+            await save_progress(api, device, body.progress)
         update = {"$set": {"music_command.status": body.status}}
         command = device.get("music_command") or {}
         query = {"id": device["id"], "music_command.id": cid, "music_command.status": "dispatched"}
@@ -82,4 +86,10 @@ def install(api, router):
             await db().devices.update_one(query, update)
         return {"ok": True}
 
-    api.update({"send_music_command": send, "claim_music_command": claim, "ack_music_command": ack})
+    @router.post("/player/music-command/poll")
+    async def poll(body: ProgressSample, device: dict = Depends(api["get_device_by_key"])):
+        await save_progress(api, device, body)
+        return {**(await claim(device)), "progress_supported": True}
+
+    api.update({"send_music_command": send, "claim_music_command": claim, "ack_music_command": ack,
+                "poll_music_progress": poll})

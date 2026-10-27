@@ -30,6 +30,14 @@ def track_duration_label(track):
     return "—"
 
 
+def scope_lease(config,stop):
+    value=config.get('valid_for_seconds',300)
+    if isinstance(stop,PlaybackStop) and stop.program_controller:
+        if type(value)!=int or not 0<value<=30*86400:raise PlayerError('Önbellek yayın yetkisi süresi doldu',403)
+        return value
+    return value if type(value)==int and 0<value<=300 else 300
+
+
 class PlaybackStop(threading.Event):
     """Stop audio immediately, even while the music worker is waiting on HTTP."""
     def __init__(self):
@@ -37,11 +45,14 @@ class PlaybackStop(threading.Event):
         self.audio_lock = threading.RLock()
         self.engine = None
         self.files = set()
-        self.paused = False
+        self.manual_paused = False
+        self.policy_paused = False
+        self.program_controller = None
         self.backend_volume = None
         self.local_volume = None
         self.active_audio = False
         self.announcement_engine = None
+        self.announcement_kind = None
         self.ducking = False
         self.emergency_engine = None
         self.emergency_pending = False
@@ -57,6 +68,8 @@ class PlaybackStop(threading.Event):
         self.navigation_waiting = False
         self.navigation_result = None
         self.last_error = None
+        self.progress_session = uuid.uuid4().hex
+        self.progress_sequence = 0
 
     def set_track(self, track):
         with self.audio_lock:
@@ -69,6 +82,59 @@ class PlaybackStop(threading.Event):
             self.track_id = value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) else None
             self.track_title = str(track.get("title") or "İsimsiz parça")[:120]
             self.last_error = None
+
+    def progress_snapshot(self):
+        """Read the music engine, not announcement time or a wall-clock guess."""
+        with self.audio_lock:
+            self.progress_sequence += 1
+            sample = {"session_id": self.progress_session, "sequence": self.progress_sequence,
+                      "track_id": self.track_id if self.active_audio else None,
+                      "position_ms": None, "duration_ms": None, "state": "stopped" if self.is_set() else "unknown"}
+            if self.active_audio and self.track_id and self.engine and callable(getattr(type(self.engine), "progress", None)):
+                try:
+                    measured = self.engine.progress()
+                    if measured is not None: sample.update(measured)
+                except (PlayerError, ValueError, OSError):
+                    pass  # Unknown is safer than a fabricated timer.
+            if self.program_controller:
+                sample['program_phase']=self.program_controller.state.get('phase','closed')
+                sample['program_status']=self.program_controller.state.get('message','Program bekleniyor')[:240]
+            return sample
+
+    @property
+    def paused(self):return self.manual_paused or self.policy_paused
+
+    @paused.setter
+    def paused(self,value):self.manual_paused=bool(value)
+
+    def set_policy_pause(self,value):
+        with self.audio_lock:
+            before=self.paused;old_policy=self.policy_paused;self.policy_paused=bool(value)
+            if before!=self.paused:
+                try:
+                    if self.engine and self.active_audio:self.engine.pause() if self.paused else self.engine.resume()
+                except Exception:self.policy_paused=old_policy;raise
+                if self.program_controller:self.program_controller.checkpoint(True)
+
+    def _apply_pause(self):
+        if self.engine and self.active_audio:
+            self.engine.pause() if self.paused else self.engine.resume()
+        if self.announcement_engine:
+            if self.manual_paused or self.emergency_engine:self.announcement_engine.pause()
+            else:self.announcement_engine.resume()
+
+    def set_manual_pause(self,value):
+        with self.audio_lock:
+            if self.is_set():return self.paused
+            before=self.paused
+            if before!=bool(value) or self.manual_paused!=bool(value):
+                # Apply before committing the intent: failed native Pause stays failed.
+                previous=self.manual_paused;self.manual_paused=bool(value)
+                try:
+                    if before!=self.paused or previous!=self.manual_paused:self._apply_pause()
+                except Exception:self.manual_paused=previous;raise
+            if self.program_controller:self.program_controller.checkpoint(True)
+            return self.paused
 
     def telemetry_snapshot(self):
         with self.audio_lock:
@@ -116,12 +182,17 @@ class PlaybackStop(threading.Event):
     def output_volume(self, volume):
         return max(0, volume // 5) if self.ducking else volume
 
-    def begin_announcement(self, engine, path):
+    def begin_announcement(self, engine, path, program_warning=False):
         with self.audio_lock:
-            if self.is_set() or self.paused:
+            if self.is_set() or self.manual_paused:
                 return False
+            if self.announcement_engine:
+                if self.announcement_kind=='program' and not program_warning:
+                    self.announcement_engine.close()
+                else:return False
             self.files.add(path)
             self.announcement_engine = engine
+            self.announcement_kind='program' if program_warning else 'normal'
             self.ducking = True
             volume = self.current_volume()
             volume = 50 if volume is None else volume
@@ -136,7 +207,9 @@ class PlaybackStop(threading.Event):
             try:
                 engine.close()
             finally:
+                if self.announcement_engine is not engine:return
                 self.announcement_engine = None
+                self.announcement_kind=None
                 self.ducking = self.emergency_engine is not None
                 if not self.is_set() and self.engine and self.active_audio:
                     self.engine.set_volume(self.output_volume(self.current_volume()))
@@ -145,14 +218,23 @@ class PlaybackStop(threading.Event):
         with self.audio_lock:
             self.engine = engine
 
-    def start_audio(self, engine, path, volume):
+    def start_audio(self, engine, path, volume, track=None):
         with self.audio_lock:
             if self.is_set():
                 path.unlink(missing_ok=True)
                 return False
             self.files.add(path)
             volume = self.sync_volume(volume)
-            engine.start(path, self.output_volume(volume))
+            controller=self.program_controller
+            if controller:
+                self.track_program_scope=controller.automation.get('scope')
+                self.track_playlist_id=controller.automation.get('playlist_id')
+            position=controller.restore(track or {}) if controller else 0
+            if callable(getattr(type(engine),'start_at',None)):
+                engine.start_at(path,self.output_volume(volume),position,self.paused)
+            else:engine.start(path, self.output_volume(volume))
+            if controller:controller.resume_pending=False
+            self.track_id = None  # Do not attribute a new engine position to the previous track.
             self.active_audio = True
             if self.paused:
                 engine.pause()
@@ -190,17 +272,7 @@ class PlaybackStop(threading.Event):
             self.local_volume = value
 
     def toggle_pause(self):
-        with self.audio_lock:
-            if self.is_set():
-                return self.paused
-            paused = not self.paused
-            if self.engine and self.active_audio:
-                self.engine.pause() if paused else self.engine.resume()
-            if self.announcement_engine:
-                if paused or self.emergency_engine: self.announcement_engine.pause()
-                else: self.announcement_engine.resume()
-            self.paused = paused
-            return paused
+        return self.set_manual_pause(not self.manual_paused)
 
     def end_audio(self, engine):
         with self.audio_lock:
@@ -213,6 +285,9 @@ class PlaybackStop(threading.Event):
             return navigation
 
     def set(self):
+        if self.program_controller:
+            try:self.program_controller.checkpoint(True)
+            except Exception:pass
         super().set()
         with self.audio_lock:
             self.active_audio = False
@@ -277,14 +352,22 @@ class WindowsAudio:
                 done.set()
 
     def start(self, path, volume):
+        return self.start_at(path,volume,0,False)
+
+    def start_at(self,path,volume,position,paused=False):
         with self.lock:
             self.close()
             try:
                 self.command(f'open "{path.resolve()}" type mpegvideo alias {self.alias}')
                 self.opened = True
+                self.command(f"set {self.alias} time format milliseconds")
                 self.set_volume(volume)
-                self.command(f"play {self.alias} from 0")
-            except PlayerError:
+                length=int(self.command(f"status {self.alias} length"))
+                position=max(0,min(int(position),max(0,length-1)))
+                self.suspended_start=bool(paused)
+                if paused:self.command(f"seek {self.alias} to {position}")
+                else:self.command(f"play {self.alias} from {position}")
+            except (PlayerError,ValueError,TypeError):
                 self.close()
                 raise
 
@@ -295,21 +378,33 @@ class WindowsAudio:
 
     def playing(self):
         with self.lock:
-            return self.opened and self.command(f"status {self.alias} mode") in ("playing", "paused")
+            return self.opened and (getattr(self,'suspended_start',False) or self.command(f"status {self.alias} mode") in ("playing", "paused"))
 
     def audible(self):
         with self.lock:
             return self.opened and self.command(f"status {self.alias} mode") == "playing"
 
+    def progress(self):
+        with self.lock:
+            if not self.opened: return None
+            mode = self.command(f"status {self.alias} mode")
+            duration = int(self.command(f"status {self.alias} length"))
+            position = int(self.command(f"status {self.alias} position"))
+            if not 0 < duration <= 31 * 86400000 or not 0 <= position <= duration: return None
+            return {"position_ms": position, "duration_ms": duration,
+                    "state": 'paused' if getattr(self,'suspended_start',False) else mode if mode in ("playing", "paused", "stopped") else "unknown"}
+
     def pause(self):
         with self.lock:
-            if self.opened:
+            if self.opened and not getattr(self,'suspended_start',False):
                 self.command(f"pause {self.alias}")
 
     def resume(self):
         with self.lock:
             if self.opened:
-                self.command(f"resume {self.alias}")
+                if getattr(self,'suspended_start',False):
+                    self.command(f"play {self.alias}");self.suspended_start=False
+                else:self.command(f"resume {self.alias}")
 
     def close(self):
         with self.lock:
@@ -364,8 +459,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                     try:
                         config = client.config()
                         last_config = config
-                        lease = config.get("valid_for_seconds", 300)
-                        lease = lease if type(lease) is int and 0 < lease <= 300 else 300
+                        lease = scope_lease(config,stop)
                         verified_until = lease_clock() + lease
                     except PlayerError as exc:
                         if exc.status in (401, 403) or last_config is None or lease_clock() >= verified_until:
@@ -391,6 +485,9 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                             stop.next_track_title = None
                             stop.next_track_id = None
                     index = 0
+                    if isinstance(stop,PlaybackStop) and stop.program_controller and stop.program_controller.resume_pending:
+                        resume_id=stop.program_controller.store.get('intent',{}).get('track_id')
+                        index=next((i for i,t in enumerate(tracks) if t.get('id')==resume_id),0)
                     while index < len(tracks):
                         track = tracks[index]
                         index += 1
@@ -403,6 +500,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                             continue
                         path = None
                         refresh_playlist = False
+                        navigation = None
                         report("idle", volume=volume)
                         try:
                             cache_key = hashlib.sha256(json.dumps(track, sort_keys=True).encode()).hexdigest()
@@ -426,7 +524,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                             if stop.is_set():
                                 break
                             if isinstance(stop, PlaybackStop):
-                                if not stop.start_audio(engine, path, config["volume"]):
+                                if not stop.start_audio(engine, path, config["volume"],track):
                                     break
                             else:
                                 engine.start(path, config["volume"])
@@ -458,8 +556,7 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                                             break
                                         config = fresh
                                         last_config = fresh
-                                        lease = fresh.get("valid_for_seconds", 300)
-                                        lease = lease if type(lease) is int and 0 < lease <= 300 else 300
+                                        lease = scope_lease(fresh,stop)
                                         verified_until = lease_clock() + lease
                                         if stop.is_set():
                                             break
@@ -499,6 +596,22 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                                     path.unlink(missing_ok=True)
                         if refresh_playlist:
                             break
+                        if (isinstance(stop, PlaybackStop) and not stop.is_set() and not cycle_failed
+                                and (playlist.get("playlist") or {}).get("album_ids")):
+                            # Album membership can change while a long file plays.
+                            # Refresh only at a track boundary, without restarting it.
+                            try:
+                                fresh_playlist = client.playlist()
+                                if (fresh_playlist.get("playlist") or {}).get("id") == (playlist.get("playlist") or {}).get("id"):
+                                    fresh_tracks = [t for t in fresh_playlist["tracks"] if isinstance(t, dict) and t.get("has_file") and t.get("stream_url")]
+                                    anchor = next((i for i, t in enumerate(fresh_tracks) if t["id"] == track["id"]), None)
+                                    index = anchor + 1 if anchor is not None else min(index, len(fresh_tracks))
+                                    if navigation == "previous" and fresh_tracks:
+                                        index = ((anchor or 0) - 1) % len(fresh_tracks)
+                                    tracks, playlist, last_playlist = fresh_tracks, fresh_playlist, fresh_playlist
+                            except PlayerError as exc:
+                                if exc.status in (401, 403): raise
+                                # Keep the already-authorized list until its lease expires.
                     if (not played or cycle_failed) and not stop.is_set():
                         if not cycle_failed:
                             report("retrying", error="no_tracks")

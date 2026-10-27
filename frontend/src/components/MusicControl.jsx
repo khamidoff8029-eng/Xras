@@ -73,6 +73,7 @@ export default function MusicControl({ device, refresh }) {
     <p className="text-xs">Liste: {device.active_playlist_name || "—"}</p>
     <p className="text-sm font-medium">{device.current_track_title || "—"} {device.current_track_artist ? `· ${device.current_track_artist}` : ""}</p>
     <p className="text-xs">Sıradaki: {device.next_track_title || "—"}</p>
+    {device.playback_progress?.program_status && <p className="text-xs">Son program bildirimi: {device.playback_progress.program_status}</p>}
     <p className="text-xs" data-testid={`music-telemetry-${device.id}`}>Son oynatma telemetrisi: {device.status === "online" ? "Çevrimiçi" : "Çevrimdışı"} · {device.status === "online" ? ({ playing: "Çalıyor", paused: "Duraklatıldı", stopped: "Durduruldu", idle: "Bekliyor", retrying: "Tekrar deneniyor", error: "Hata" })[device.playback_state] || "—" : "—"}</p>
     {confirmation && <p className="text-xs" data-testid={`music-confirmation-${device.id}`}>{confirmation}</p>}
     {device.music_control_version !== 1 && <p className="text-xs">Player müzik kontrol güncellemesi gerekli</p>}

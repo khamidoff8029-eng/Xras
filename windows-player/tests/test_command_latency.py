@@ -24,7 +24,7 @@ class CommandLatencyTests(unittest.TestCase):
         def request(path, body=None):
             if path == "/player/config":
                 return {"device_id": "test", "name": "Synthetic", "volume": 50}
-            if path == "/player/music-command":
+            if path in ("/player/music-command", "/player/music-command/poll"):
                 try: command = commands.get_nowait()
                 except queue.Empty: command = None
                 return {"command": command}

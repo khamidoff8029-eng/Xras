@@ -11,6 +11,12 @@ GOLD = "#C5A059"
 MUTED = "#A1ABBA"
 
 
+def progress_time(milliseconds):
+    if type(milliseconds) is not int or milliseconds < 0: return "—:—:—"
+    seconds = milliseconds // 1000
+    return "%02d:%02d:%02d" % (seconds // 3600, seconds // 60 % 60, seconds % 60)
+
+
 def connection_display(message):
     if message.startswith("Bağlı"):
         return "Bağlı", "#15803D", ""
@@ -36,8 +42,8 @@ class PlayerView:
         root = self.root
         self.announcement_window = None
         root.title("XRAS - PLAYER")
-        root.geometry("700x510")
-        root.minsize(640, 510)
+        root.geometry("700x530")
+        root.minsize(640, 530)
         root.configure(bg=BACKGROUND)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
@@ -87,6 +93,8 @@ class PlayerView:
                                     font=("Segoe UI", 8), anchor="w", justify="left", wraplength=330)
         self.flow_label.configure(wraplength=180)
         self.flow_label.grid(row=3, column=1, sticky="e", padx=(120, 0))
+        self.progress = ttk.Progressbar(body, orient="horizontal", mode="determinate", maximum=1, takefocus=False)
+        self.progress.grid(row=3, column=1, sticky="ew", pady=(22, 0))
 
         volume_row = tk.Frame(body, bg=BACKGROUND)
         volume_row.grid(row=4, column=1, sticky="ew", pady=(14, 7))
@@ -112,6 +120,8 @@ class PlayerView:
         self.device_name = tk.StringVar(value="Cihaz bağlı değil")
         self.branch = tk.StringVar(value="Şube bilgisi yok")
         self.notice = tk.StringVar()
+        self.program_status=tk.StringVar()
+        self.label(body,textvariable=self.program_status,fg=GOLD,font=('Segoe UI',8),anchor='w',width=1).grid(row=5,column=0,columnspan=2,sticky='ew')
         self.notice_label = self.label(body, textvariable=self.notice, fg=MUTED, font=("Segoe UI", 9), wraplength=340, height=2, width=1)
         self.notice_label.configure(anchor="w", justify="left")
         self.notice_label.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(2, 0))
@@ -332,7 +342,12 @@ class PlayerView:
             self.announcement_window.withdraw()
 
     def music_event(self, kind, value):
-        if kind == "track":
+        if kind == "progress":
+            self.program_status.set(self.compact(value.get('program_status',''),100))
+            position, total = value.get("position_ms"), value.get("duration_ms")
+            self.duration.set(progress_time(position) + " / " + progress_time(total))
+            self.progress.configure(maximum=total or 1, value=position or 0)
+        elif kind == "track":
             self.has_track = True
             self.title.set(self.compact(value["title"], 64))
             self.artist.set(self.compact(value["artist"], 42))
@@ -355,4 +370,6 @@ class PlayerView:
         self.title.set("Henüz parça yok")
         self.artist.set("")
         self.duration.set("Süre: —")
+        self.program_status.set('')
+        self.progress.configure(maximum=1, value=0)
         self.slider.configure(state="disabled")

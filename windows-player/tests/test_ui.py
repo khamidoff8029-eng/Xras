@@ -137,6 +137,17 @@ class ControlTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows Tk UI required")
 class NativeLayoutTests(unittest.TestCase):
+    def test_real_position_label_and_progress_are_read_only(self):
+        view=self.app.view
+        view.music_event('progress',{'position_ms':5075000,'duration_ms':13200000})
+        self.assertEqual(view.duration.get(),'01:24:35 / 03:40:00')
+        self.assertEqual(float(view.progress.cget('value')),5075000)
+        self.assertEqual(float(view.progress.cget('maximum')),13200000)
+        self.assertFalse(view.progress.bind('<Button-1>'))
+        self.assertFalse(view.progress.bind('<KeyPress-Right>'))
+        view.progress.event_generate('<Button-1>');self.root.update()
+        self.assertEqual(float(view.progress.cget('value')),5075000)
+
     def setUp(self):
         import tkinter as tk
         self.root = tk.Tk()

@@ -3,6 +3,7 @@ import { Music2, Play, Pause, SkipBack, SkipForward, Wifi, WifiOff } from "lucid
 import { useAuth } from "../context/AuthContext";
 import { watchMusicCommand } from "../lib/musicCommandObserver";
 import { api, getList } from "../lib/api";
+import PlaybackProgress from "./PlaybackProgress";
 import { errMsg } from "./FormDialog";
 
 export default function NowPlaying({ devices, stale, refresh, selectedDeviceId, onSelectDevice }) {
@@ -29,10 +30,11 @@ function DevicePlayer({ device, stale, refresh }) {
   const lifecycle = useRef(null);
   const [trackingError, setTrackingError] = useState("");
   const [acknowledgement, setAcknowledgement] = useState(null);
+  const [progressRow, setProgressRow] = useState(null);
   useEffect(() => {
     const session = { active: true, cancel: null, controller: null };
     lifecycle.current = session;
-    lock.current = false; setBusy(false); setSubmitted(null); setError(""); setTrackingError(""); setAcknowledgement(null);
+    lock.current = false; setBusy(false); setSubmitted(null); setError(""); setTrackingError(""); setAcknowledgement(null); setProgressRow(null);
     return () => { session.active = false; session.cancel?.(); session.controller?.abort(); };
   }, [token, device.id]);
   useEffect(() => {
@@ -76,6 +78,7 @@ function DevicePlayer({ device, stale, refresh }) {
         onUpdate: row => {
           if (!session.active) return;
           setTrackingError("");
+          setProgressRow({ ...row, progressReadAt: performance.now() });
           setSubmitted(previous => previous?.id === data.id ? row.music_command : previous);
           if (row.music_command.status === "applied") setAcknowledgement({ id: data.id, lastSeen: row.last_seen });
         },
@@ -93,9 +96,7 @@ function DevicePlayer({ device, stale, refresh }) {
     <h3 data-testid="playing-title" className="font-display text-xl font-semibold mt-5 break-words">{device.current_track_title || "Parça bilgisi yok"}</h3>
     <p data-testid="playing-artist" className="text-sm text-slate-500 mt-1">{device.current_track_artist || "Sanatçı bildirilmedi"}</p>
     <p className="reference-player-playlist text-xs text-[#8b6f2f] mt-2">{device.active_playlist_name || "Çalma listesi bildirilmedi"}</p>
-    <div className="reference-timeline mt-6 h-1 rounded-full bg-slate-200" role="progressbar" aria-label="Çalma konumu bildirilmiyor" aria-valuetext="Bilinmiyor" />
-    <div className="reference-times flex justify-between text-xs text-slate-500 mt-2 font-mono"><span data-testid="playing-elapsed">—:—</span><span data-testid="playing-duration">{track?.duration && track.duration !== "0:00" ? track.duration : "—:—"}</span></div>
-    <p className="reference-position-note text-[11px] text-slate-400 mt-1">Konum / ileri sarma desteklenmiyor.</p>
+    <PlaybackProgress device={device} stale={stale} observed={progressRow} fallbackDuration={track?.duration && track.duration !== "0:00" ? track.duration : null} />
     <div className="reference-player-controls flex items-center justify-center gap-6 my-2">
       <button aria-label="Önceki parça" data-testid="playing-previous" disabled={disabled} onClick={() => send("previous")} className="p-3 rounded-full hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed"><SkipBack size={23} /></button>
       <button aria-label={playing ? "Duraklat" : "Çal"} data-testid="playing-toggle" disabled={disabled || !knownState} onClick={() => send(playing ? "pause" : "play")} className="w-12 h-12 rounded-full bg-white border-2 border-[#EAC65A] hover:bg-[#C5A059]/10 flex items-center justify-center text-black disabled:opacity-30 disabled:cursor-not-allowed">{playing ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" />}</button>

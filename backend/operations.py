@@ -331,11 +331,14 @@ def install(api, router):
                       "playback_state": 1, "audio_source": 1, "current_track_title": 1, "current_track_id": 1,
                       "music_control_version": 1, "music_command": 1, "active_playlist_name": 1,
                       "current_track_artist": 1, "next_track_title": 1}
+        projection["playback_progress"] = 1
         rows = await api["db"].devices.find(query, projection).to_list(None)
         customers, branches = await api["device_scope_maps"](rows)
         for d in rows:
             d["status"] = api["scoped_device_status"](d, customers.get(d["customer_id"]),
                 branches.get((d["customer_id"], d.get("branch_id"))))
+            if d.get("playback_progress"):
+                d["telemetry_server_time"] = now().isoformat()
         return rows  # Read-only, no device keys or arbitrary tenant selection.
 
     @router.get("/announcements/{aid}/deliveries")

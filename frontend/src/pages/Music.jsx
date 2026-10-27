@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api, getList } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/card";
@@ -8,10 +8,11 @@ import { Input } from "../components/ui/input";
 import { Plus, Play, Search, Music4, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { FormDialog, ConfirmDelete, errMsg } from "../components/FormDialog";
+import AlbumManager from "../components/AlbumManager";
 import { AudioPreviewButton } from "../components/AudioPreview";
 
 export default function Music() {
-  const { isAdmin, customerId } = useAuth();
+  const { isAdmin, customerId, token } = useAuth();
   const [customers, setCustomers] = useState([]);
   const [playlists, setPlaylists] = useState([]);
   const [tracks, setTracks] = useState([]);
@@ -20,6 +21,12 @@ export default function Music() {
   const [trackDlg, setTrackDlg] = useState(false);
   const [editTrack, setEditTrack] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
+  const [albums, setAlbums] = useState([]);
+  const newAlbum = useRef(null);
+  const reloadLibrary = async () => {
+    const [a,t,p] = await Promise.all([getList("/albums"),getList("/tracks"),getList("/playlists")]);
+    setAlbums(a.data);setTracks(t.data);setPlaylists(p.data);
+  };
 
   const detectFile = async (file) => {
   const fallback = {
@@ -52,6 +59,7 @@ export default function Music() {
   const load = useCallback(() => getList("/playlists").then((r) => setPlaylists(r.data)).catch((e) => toast.error(errMsg(e))), []);
   useEffect(() => {
     load();
+    getList("/albums").then(r => setAlbums(r.data)).catch(e => toast.error(errMsg(e)));
     getList("/tracks").then((r) => setTracks(r.data)).catch((e) => toast.error(errMsg(e)));
   }, [load]);
 
@@ -78,6 +86,7 @@ export default function Music() {
       genre: form.genre || "",
       cover_hue: form.cover_hue ?? 210,
       track_ids: form.track_ids || [],
+      album_ids: form.album_ids || [],
       active: !!form.active,
       ...(isAdmin && dlg.mode === "create" ? { customer_id: cid } : {}),
     };
@@ -100,6 +109,18 @@ export default function Music() {
       if (isAdmin && !customers.some((c) => c.id === form.customer_id)) {
         throw new Error("Lütfen bir müşteri seçin.");
       }
+      if (form.audio_file?.size > 500 * 1024 * 1024) throw new Error("Müzik dosyası 500 MiB sınırını aşıyor.");
+      let albumId = form.album_id;
+      if (form.new_album?.trim()) {
+        if (albumId) throw new Error("Mevcut albüm veya yeni albümden birini seçin.");
+        const cid = isAdmin ? form.customer_id : customerId;
+        const key = JSON.stringify([cid, form.new_album.trim()]);
+        if (newAlbum.current?.key !== key) {
+          const { data } = await api.post("/albums", { name: form.new_album.trim(), ...(isAdmin ? {customer_id: cid} : {}) });
+          newAlbum.current = { key, id: data.id };
+        }
+        albumId = newAlbum.current.id;
+      }
       if (form.audio_file) {
         if (form.audio_file.size > 500 * 1024 * 1024) {
           throw new Error("Müzik dosyası 500 MiB sınırını aşıyor.");
@@ -107,6 +128,7 @@ export default function Music() {
         setUploadProgress(0);
         const fd = new FormData();
         fd.append("file", form.audio_file);
+        if (albumId) fd.append("album_id", albumId);
         fd.append("title", form.title || "");
         const large = form.audio_file.size > 25 * 1024 * 1024;
         if (!large || form.artist?.trim()) fd.append("artist", form.artist || "");
@@ -120,10 +142,12 @@ export default function Music() {
       } else {
         await api.post("/tracks", {
           title: form.title, artist: form.artist || "", album: form.album || "", duration: form.duration || "0:00",
+          ...(albumId ? { album_id: albumId } : {}),
           ...(isAdmin ? { customer_id: form.customer_id } : {}),
         });
       }
       toast.success("Parça eklendi");
+      await reloadLibrary();
       await getList("/tracks").then((r) => setTracks(r.data)).catch((e) => toast.error(errMsg(e)));
     } catch (e) {
       throw e;
@@ -232,7 +256,7 @@ export default function Music() {
             variant="outline"
             className="border-[#C5A059]/50 text-[#8b6f2f] hover:bg-[#C5A059]/10"
             data-testid="add-track-button"
-            onClick={() => setTrackDlg(true)}
+            onClick={() => { newAlbum.current = null; setTrackDlg(true); }}
           >
             <Music4 className="w-4 h-4 mr-1.5" /> Yeni Parça
           </Button>
@@ -261,13 +285,15 @@ export default function Music() {
         {renderedList}
       </div>
 
+      <AlbumManager key={token} tracks={tracks} playlists={playlists} customers={customers} albums={albums} reload={reloadLibrary} />
+
       <FormDialog
         open={dlg.open}
         onOpenChange={(v) => setDlg((d) => ({ ...d, open: v }))}
         title={dlg.mode === "create" ? "Yeni Çalma Listesi" : "Çalma Listesini Düzenle"}
         fields={(form) => [
           ...(isAdmin && dlg.mode === "create" ? [{
-            key: "customer_id", label: "Müşteri", type: "select", clearFields: ["track_ids"],
+            key: "customer_id", label: "Müşteri", type: "select", clearFields: ["track_ids", "album_ids"],
             options: customerOptions,
           }] : []),
           { key: "name", label: "Liste Adı" },
@@ -281,6 +307,8 @@ export default function Music() {
               ? (dlg.mode === "create" ? form.customer_id : dlg.data.customer_id)
               : customerId)).map((t) => ({ value: t.id, label: `${t.title} — ${t.artist}` })),
           },
+          { key: "album_ids", label: "Tam albümler (yeni parçalar otomatik eklenir)", type: "multiselect",
+            options: albums.filter(a => a.customer_id === (isAdmin ? (dlg.mode === "create" ? form.customer_id : dlg.data.customer_id) : customerId)).map(a => ({value:a.id,label:a.name})) },
           { key: "active", label: "Aktif", type: "switch" },
         ]}
         initial={dlg.data}
@@ -337,14 +365,16 @@ export default function Music() {
         open={trackDlg}
         onOpenChange={setTrackDlg}
         title="Yeni Parça"
-        fields={[
+        fields={(form) => [
           ...(isAdmin ? [{
-            key: "customer_id", label: "Müşteri", type: "select",
+            key: "customer_id", label: "Müşteri", type: "select", clearValues: { album_id: null, new_album: "" },
             options: customerOptions,
           }] : []),
           { key: "title", label: "Parça Adı" },
           { key: "artist", label: "Sanatçı" },
           { key: "album", label: "Albüm" },
+          { key: "album_id", label: "Mevcut Albüm", type: "select", options: albums.filter(a => a.customer_id === (isAdmin ? form.customer_id : customerId)).map(a => ({value:a.id,label:a.name})) },
+          { key: "new_album", label: "Yeni Albüm Adı (isteğe bağlı)" },
           { key: "duration", label: "Süre", placeholder: "3:45" },
           { key: "audio_file", label: "Ses Dosyası (MP3, WAV, M4A, OGG, AAC — maks 500 MiB)", type: "file", onFileSelect: detectFile },
         ]}

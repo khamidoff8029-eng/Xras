@@ -19,12 +19,12 @@ def run_announcements(client, stop, emit, engine_factory, poll_seconds=5, audio_
         with tempfile.TemporaryDirectory(prefix="xras-announcement-") as directory:
             while not stop.is_set():
                 try:
-                    if stop.paused:
+                    if getattr(stop, 'manual_paused', stop.paused):
                         stop.wait(poll_seconds)
                         continue
                     result = client.announcements()
                     for event in result["events"]:
-                        if stop.is_set() or stop.paused:
+                        if stop.is_set() or getattr(stop, 'manual_paused', stop.paused):
                             break
                         if event["event_id"] in seen:
                             continue
@@ -34,7 +34,7 @@ def run_announcements(client, stop, emit, engine_factory, poll_seconds=5, audio_
                         try:
                             while getattr(stop, "emergency_pending", False) and not stop.is_set():
                                 stop.wait(0.2)
-                            if stop.is_set() or stop.paused:
+                            if stop.is_set() or getattr(stop, 'manual_paused', stop.paused):
                                 break
                             # Revalidates tenant, scope, target and server deadline.
                             reliable = callable(getattr(type(client), "prepare_delivery", None)) and client.journal is not None
@@ -50,7 +50,7 @@ def run_announcements(client, stop, emit, engine_factory, poll_seconds=5, audio_
                             # Prepare before download so download failures are reported
                             # and count toward the server's bounded pre-start retries.
                             path = client.download_announcement(event, directory, stop)
-                            if stop.is_set() or stop.paused:
+                            if stop.is_set() or getattr(stop, 'manual_paused', stop.paused):
                                 break
                             if reliable:
                                 if not client.delivery_state(event, record["attempt_id"], "start").get("can_start"):
@@ -76,7 +76,8 @@ def run_announcements(client, stop, emit, engine_factory, poll_seconds=5, audio_
                                     break
                                 if time.monotonic() - checked >= poll_seconds:
                                     try:
-                                        client.config()  # Active-scope revocation.
+                                        fresh=client.config()  # Cached music authority does not extend a broadcast lease.
+                                        if fresh.get('offline_cache'):raise PlayerError('Anons yetkisi çevrimdışı yenilenemez')
                                         authorized_until = scope_clock() + 300
                                     except PlayerError as exc:
                                         if exc.status in (401, 403):

@@ -57,7 +57,7 @@ def relationship_write(api, collection, id_parameter=None):
                     protected_fields = {
                         "branches": {"active"},
                         "devices": {"branch_id", "current_playlist_id"},
-                        "playlists": {"track_ids"},
+                        "playlists": {"track_ids", "album_ids"},
                         "announcements": {"target_branch_ids", "target_device_ids"},
                         "schedules": {"type", "ref_id", "target_branch_ids", "target_device_ids"},
                     }
@@ -71,7 +71,8 @@ def relationship_write(api, collection, id_parameter=None):
                             value = values_to_write.get(field)
                             if field in ("branch_id", "current_playlist_id") and not value:
                                 value = None
-                            if field in fields and value == doc.get(field):
+                            old_value = doc.get(field, []) if field == "album_ids" else doc.get(field)
+                            if field in fields and value == old_value:
                                 fields.discard(field)  # Unchanged full-form fields are safe.
                     if body is None or fields & protected_fields.get(collection, set()):
                         raise HTTPException(503, "Güvenli ilişki değişikliği için MongoDB transaction desteği gerekli")
