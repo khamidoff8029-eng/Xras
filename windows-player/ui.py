@@ -358,13 +358,17 @@ class PlayerView:
         if kind == "progress":
             self.program_status.set(self.compact(value.get('program_status',''),100))
             position, total = value.get("position_ms"), value.get("duration_ms")
-            self.duration.set(progress_time(position) + " / " + progress_time(total))
+            remaining = (total - position if type(position) is int and type(total) is int
+                         and 0 <= position <= total else None)
+            self.duration.set(progress_time(position) + " / " + progress_time(total)
+                              + "  ·  Kalan " + progress_time(remaining))
             self.progress.configure(maximum=total or 1, value=position or 0)
         elif kind == "track":
             self.has_track = True
             self.title.set(self.compact(value["title"], 64))
             self.artist.set(self.compact(value["artist"], 42))
             self.duration.set("Süre: " + value.get("duration", "—"))
+            self.progress.configure(maximum=1, value=0)
         elif kind == "volume":
             # Read the current session value: an older queued event must not
             # overwrite a slider adjustment made after that event was emitted.
@@ -377,6 +381,7 @@ class PlayerView:
                 self.title.set("Henüz parça yok")
                 self.artist.set("")
                 self.duration.set("Süre: —")
+                self.progress.configure(maximum=1, value=0)
 
     def reset(self):
         self.connected, self.has_track = False, False
