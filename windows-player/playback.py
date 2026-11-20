@@ -266,6 +266,7 @@ class WindowsAudio:
             try:
                 self.command(f'open "{path.resolve()}" type mpegvideo alias {self.alias}')
                 self.opened = True
+                self.command(f"set {self.alias} time format milliseconds")
                 self.set_volume(volume)
                 self.command(f"play {self.alias} from 0")
             except PlayerError:
@@ -284,6 +285,19 @@ class WindowsAudio:
     def audible(self):
         with self.lock:
             return self.opened and self.command(f"status {self.alias} mode") == "playing"
+
+    def progress(self):
+        with self.lock:
+            if not self.opened:
+                return None
+            try:
+                duration = int(self.command(f"status {self.alias} length"))
+                position = int(self.command(f"status {self.alias} position"))
+            except (PlayerError, ValueError):
+                return None
+            if duration <= 0 or position < 0 or position > duration:
+                return None
+            return {"position_ms": position, "duration_ms": duration}
 
     def pause(self):
         with self.lock:
@@ -421,7 +435,12 @@ def run_music(client, stop, emit, engine_factory=WindowsAudio, retry_seconds=30,
                                            "artist": str(track.get("artist") or "Sanatçı bilgisi yok")})
                             emit("music", "Çalıyor: " + str(track.get("title") or track["id"]))
                             checked = time.monotonic()
+                            progress_checked = 0
                             while not stop.is_set() and engine.playing():
+                                if lease_clock() - progress_checked >= 1:
+                                    if callable(getattr(type(engine), "progress", None)):
+                                        emit("progress", engine.progress())
+                                    progress_checked = lease_clock()
                                 if isinstance(stop, PlaybackStop):
                                     with stop.audio_lock:
                                         navigation = stop.navigation

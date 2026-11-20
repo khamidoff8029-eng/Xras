@@ -11,6 +11,13 @@ GOLD = "#C5A059"
 MUTED = "#A1ABBA"
 
 
+def progress_time(milliseconds):
+    if milliseconds is None:
+        return "--:--"
+    seconds = max(0, int(milliseconds)) // 1000
+    return "%d:%02d" % (seconds // 60, seconds % 60)
+
+
 def connection_display(message):
     if message.startswith("Bağlı"):
         return "Bağlı", "#15803D", ""
@@ -81,9 +88,23 @@ class PlayerView:
         self.artist_label = self.label(body, textvariable=self.artist, fg=MUTED, font=("Segoe UI", 10), wraplength=340, height=1, width=1)
         self.artist_label.configure(anchor="w", justify="left")
         self.artist_label.grid(row=2, column=1, sticky="ew", pady=(3, 6))
-        self.flow_label = self.label(body, "Yayın akışı otomatik olarak devam ediyor.", fg=MUTED,
-                                    font=("Segoe UI", 8), anchor="w", justify="left", wraplength=330)
-        self.flow_label.grid(row=3, column=1, sticky="ew")
+        progress_row = tk.Frame(body, bg=BACKGROUND)
+        progress_row.grid(row=3, column=1, sticky="ew")
+        progress_row.columnconfigure(0, weight=1)
+        self.duration = tk.StringVar(value="--:-- / --:--  ·  Kalan --:--")
+        self.flow_label = self.label(progress_row, textvariable=self.duration, fg=MUTED, font=("Segoe UI", 9))
+        self.flow_label.grid(row=0, column=0, sticky="w")
+        progress_style = ttk.Style(root)
+        for element in ("trough", "pbar"):
+            name = "XRAS.Progress." + element
+            if name not in progress_style.element_names():
+                progress_style.element_create(name, "from", "clam", "Horizontal.Progressbar." + element)
+        progress_style.layout("XRAS.Horizontal.TProgressbar", [("XRAS.Progress.trough", {
+            "sticky": "nswe", "children": [("XRAS.Progress.pbar", {"side": "left", "sticky": "ns"})]})])
+        progress_style.configure("XRAS.Horizontal.TProgressbar", background=GOLD, troughcolor="#35425A",
+                                 bordercolor="#35425A", lightcolor=GOLD, darkcolor=GOLD)
+        self.progress = ttk.Progressbar(progress_row, maximum=1, style="XRAS.Horizontal.TProgressbar")
+        self.progress.grid(row=1, column=0, sticky="ew", pady=(6, 0))
 
         volume_row = tk.Frame(body, bg=BACKGROUND)
         volume_row.grid(row=4, column=1, sticky="ew", pady=(14, 7))
@@ -330,9 +351,15 @@ class PlayerView:
 
     def music_event(self, kind, value):
         if kind == "track":
+            self.reset_progress()
             self.has_track = True
             self.title.set(self.compact(value["title"], 64))
             self.artist.set(self.compact(value["artist"], 42))
+        elif kind == "progress":
+            if value and self.has_track:
+                position, total = value["position_ms"], value["duration_ms"]
+                self.duration.set("%s / %s  ·  Kalan %s" % (progress_time(position), progress_time(total), progress_time(total - position)))
+                self.progress.configure(maximum=total, value=position)
         elif kind == "volume":
             # Read the current session value: an older queued event must not
             # overwrite a slider adjustment made after that event was emitted.
@@ -344,8 +371,14 @@ class PlayerView:
                 self.has_track = False
                 self.title.set("Henüz parça yok")
                 self.artist.set("")
+                self.reset_progress()
+
+    def reset_progress(self):
+        self.duration.set("--:-- / --:--  ·  Kalan --:--")
+        self.progress.configure(maximum=1, value=0)
 
     def reset(self):
+        self.reset_progress()
         self.connected, self.has_track = False, False
         self.title.set("Henüz parça yok")
         self.artist.set("")

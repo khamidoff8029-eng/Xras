@@ -598,7 +598,7 @@ class App:
             elif kind == "update_result":
                 self.update_busy = False
                 self.view.update_status.set(value)
-            if kind in ("track", "volume", "music") and getattr(self, "view", None):
+            if kind in ("track", "volume", "music", "progress") and getattr(self, "view", None):
                 self.view.music_event(kind, value)
         self.poll_id = self.root.after(100, self.poll)
 
