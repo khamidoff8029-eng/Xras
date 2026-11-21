@@ -10,7 +10,7 @@ HTTPS, Caddy tarafından sağlanır. Gerçek bir DNS adı, ulaşılabilir 80/443
 
 ## Ön koşullar ve önemli engeller
 
-* Docker ve Compose ile imajların derlenmesi, HTTPS ve Player bağlantısı gerçek ortamda doğrulanmalıdır. Bu bilgisayarda Docker bulunmadığından bu dosyalar çalıştırılmamıştır.
+* Backend ve web imajları Contabo'da ayrı test klasöründe derlendi, Compose yapılandırması ve Caddy yönlendirmesi sentetik ağda doğrulandı. Gerçek alan adı, HTTPS sertifikası ve Player bağlantısı henüz doğrulanmadı.
 * MongoDB Compose içinde kurulmaz: işlemler için kimlik doğrulamalı, erişimi kısıtlı ve transaction destekleyen bir replica set gerekir. Canlı veritabanına bağlamayın. Uygulama açılışta indeks ve ilk yönetici kayıtlarını değiştirebilir; yalnızca ayrı sentetik TEST veritabanı kullanın.
 * Backend halen eski nesne deposuna ve anons/AI işlevleri için mevcut entegrasyona ihtiyaç duyar. `backend/production.py` gereksinimlerine uygun gizli ayarlar özel bir env dosyasında tutulmalı; depoya veya Docker build argümanına konmamalıdır.
 * Player'ın yapılandırılmış API adresi ve Windows 7 TLS/sertifika zinciri ayrıca doğrulanmalı. Bu çalışma Player'ı değiştirmez.
@@ -42,4 +42,4 @@ python backend/music_migration.py --inventory TEST-inventory.json --destination 
 
 İsteğe bağlı `XRAS_LEGACY_MUSIC_MANIFEST` backend değişkeni hazırlanan manifestin konteyner içindeki mutlak yolunu gösterdiğinde, backend eski MongoDB anahtarını değiştirmeden kayıtlı yerel kopyayı kullanabilir. Kopyanın boyutu ve SHA-256 değeri her okumada doğrulanır; kayıt veya doğrulama eksikse uzak depoya geri düşülür. Bu doğrulama büyük dosyalarda gecikme ve disk yükü oluşturur; yük testi gereklidir. Manifest ve kopyalar backend dışındaki kullanıcılara yazılabilir olmamalıdır. Değişken varsayılan olarak kapalıdır ve bu yönlendirme gerçek Compose ortamında henüz test edilmemiştir.
 
-Üretim geçişinden önce tam envanter/sayı karşılaştırması, tutarlı anlık görüntü ve değişikliklerin son eşlemesi, şifreli yedek ve geri yükleme provası, gerçek ortamda yönlendirme testi ve açık onay gereklidir. Uzak sağlayıcıyı kapatmayın; manifestte bulunmayan dosyalar ve anonslar halen ona bağlıdır. Eski ve yeni nesneler aynı anda erişilebilir kalmadıkça veritabanının taşınması müziğin kaybolmuş görünmesine yol açabilir.
+Üretim geçişinden önce tam envanter/sayı karşılaştırması, tutarlı anlık görüntü ve değişikliklerin son eşlemesi, şifreli yedek ve geri yükleme provası, gerçek ortamda yönlendirme testi ve açık onay gereklidir. Ayrıntılar `CONTABO-MUSIC-INVENTORY-PLAN.md` içindedir. Uzak sağlayıcıyı kapatmayın; manifestte bulunmayan dosyalar ve anonslar halen ona bağlıdır. Eski ve yeni nesneler aynı anda erişilebilir kalmadıkça veritabanının taşınması müziğin kaybolmuş görünmesine yol açabilir.

@@ -1,5 +1,6 @@
 """Static checks only; these do not replace docker compose or TLS tests."""
 from pathlib import Path
+import re
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,7 +20,13 @@ def test_compose_keeps_database_and_backend_unpublished():
 def test_proxy_and_backend_are_separate_users():
     caddy = (ROOT / "deploy/Caddyfile").read_text(encoding="utf-8")
     backend = (ROOT / "Dockerfile.backend").read_text(encoding="utf-8")
-    assert "reverse_proxy @api backend:8000" in caddy
+    assert re.search(r"@api\s+path\s+/api\s+/api/\*", caddy)
+    api_handle = re.search(r"handle\s+@api\s*\{([^{}]*)\}", caddy)
+    assert api_handle is not None
+    assert "reverse_proxy backend:8000" in api_handle.group(1)
+    assert "try_files" not in api_handle.group(1)
+    assert re.search(r"(?m)^\s*handle\s*\{", caddy[api_handle.end():])
+    assert "try_files {path} /index.html" in caddy[api_handle.end():]
     assert "root * /srv" in caddy
     assert "USER 10001:10001" in backend
     assert '"172.31.42.2"' in backend
