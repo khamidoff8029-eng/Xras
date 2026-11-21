@@ -141,3 +141,5 @@ backend/server_onceki.py
 *.env.backup
 *.env.local
 **/scratch/
+/.venv-contabo/
+/.test-tmp/

@@ -42,6 +42,8 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from relationships import current_session, SessionDatabase, relationship_write
 import storage_lifecycle
+import local_music_storage
+import legacy_music_mirror
 import broadcast_engine
 import operations
 import albums
@@ -120,6 +122,8 @@ def reject_storage_redirect(resp):
 
 def put_object(path: str, data: bytes, content_type: str) -> dict:
     validate_storage_path(path)
+    if local_music_storage.is_local(path):
+        return local_music_storage.put(path, BytesIO(data), len(data))
     key = init_storage()
     resp = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key, "Content-Type": content_type}, data=data, timeout=(5, 120), allow_redirects=False)
     reject_storage_redirect(resp)
@@ -132,6 +136,8 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
 
 def put_object_stream(path, file_obj, content_type, size):
     validate_storage_path(path)
+    if local_music_storage.is_local(path):
+        return local_music_storage.put(path, file_obj, size)
     key = init_storage()
 
     headers = {
@@ -162,6 +168,11 @@ def put_object_stream(path, file_obj, content_type, size):
 
 def get_object(path: str):
     validate_storage_path(path)
+    if local_music_storage.is_local(path):
+        return local_music_storage.get(path, AUDIO_MIME)
+    mirrored = legacy_music_mirror.open_verified(path, AUDIO_MIME)
+    if mirrored:
+        return mirrored
     key = init_storage()
     resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=(5, 60), allow_redirects=False, stream=True)
     if resp.status_code == 404:
@@ -203,6 +214,8 @@ class ObjectStream:
 
 def delete_object(path: str):
     validate_storage_path(path)
+    if local_music_storage.is_local(path):
+        return local_music_storage.delete(path)
     key = init_storage()
     resp = requests.delete(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key},
                            timeout=(5, 60), allow_redirects=False)
@@ -330,7 +343,9 @@ async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str,
                 detected = await run_in_threadpool(inspect_large_audio_file, file.file, name, ext, size)
             except Exception:
                 raise HTTPException(400, "Geçersiz veya doğrulama sınırını aşan ses dosyası") from None
-    path = f"{APP_NAME}/audio/{customer_id}/{uuid.uuid4().hex}.{ext}"
+    local = is_track and os.environ.get("XRAS_LOCAL_MUSIC_DIR")
+    namespace = "__local_music_v1__/" if local else ""
+    path = f"{APP_NAME}/audio/{namespace}{customer_id}/{uuid.uuid4().hex}.{ext}"
     validate_storage_path(path)
 
     await storage_lifecycle.register_candidate(globals(), path, customer_id)

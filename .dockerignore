@@ -1,0 +1,14 @@
+.git
+**/.env*
+**/__pycache__
+**/node_modules
+**/build
+**/.pytest_cache
+**/.venv*
+.venv*
+.test-tmp
+.cache
+dist
+test_reports
+memory
+windows-player
