@@ -28,6 +28,7 @@ from release import VERSION, TEST_BUILD, PILOT_BUILD
 
 HEARTBEAT_SECONDS = 5
 MUSIC_COMMAND_SECONDS = 1
+DEFAULT_SERVER_ADDRESS = ""
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -637,7 +638,7 @@ class App:
         self.sessions = []
         self.workers = []
         self.exiting = False
-        self.address, self.key = tk.StringVar(value="https://xras.onrender.com/api"), tk.StringVar()
+        self.address, self.key = tk.StringVar(value=DEFAULT_SERVER_ADDRESS), tk.StringVar()
         self.status, self.device = tk.StringVar(value="Bağlantı bekleniyor"), tk.StringVar()
         self.music_status = tk.StringVar(value="Müzik bekleniyor")
         from desktop import AutoStart

@@ -7,6 +7,12 @@ from errors import PlayerError
 
 
 class TransportPolicyTests(unittest.TestCase):
+    def test_first_pairing_has_no_hosted_provider_default(self):
+        from player import DEFAULT_SERVER_ADDRESS
+        self.assertEqual(DEFAULT_SERVER_ADDRESS, "")
+        self.assertEqual(Client("https://player.example.invalid", "synthetic-test-key").base,
+                         "https://player.example.invalid/api")
+
     def test_loopback_http_allowed(self):
         for address in ("http://localhost:8000", "http://LOCALHOST/api",
                         "http://127.0.0.1:8000", "http://127.12.0.1", "http://[::1]:8000/api"):
