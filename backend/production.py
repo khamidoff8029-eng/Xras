@@ -1,6 +1,7 @@
 
 """Deployment validation and bounded upload parsing; contains no credentials."""
 import asyncio
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
@@ -93,6 +94,15 @@ def validate_config(env):
             "production requires HTTPS"
         )
 
+    storage_mode = env.get("XRAS_STORAGE_BACKEND", "emergent")
+    if storage_mode not in ("local", "emergent"):
+        raise RuntimeError("Invalid storage backend")
+    if storage_mode == "local":
+        local_root = env.get("XRAS_LOCAL_MUSIC_DIR", "")
+        if not local_root or not Path(local_root).is_absolute():
+            raise RuntimeError("XRAS_LOCAL_MUSIC_DIR must be an absolute path")
+        return {"production": production, "cors": cors, "storage": "", "storage_mode": "local"}
+
     storage = (
         env.get("INTEGRATION_PROXY_URL")
         or "https://integrations.emergentagent.com"
@@ -113,6 +123,7 @@ def validate_config(env):
         "production": production,
         "cors": cors,
         "storage": storage,
+        "storage_mode": storage_mode,
     }
 
 

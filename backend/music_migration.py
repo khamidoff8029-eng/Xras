@@ -2,16 +2,12 @@
 
 The result is a staged archive, not an automatic database or playback cutover.
 """
-import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
-from urllib.parse import urlsplit
-
-import requests
 
 LEGACY_KEY = re.compile(r"xras/audio/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+\.(?:mp3|wav|m4a|ogg|aac))\Z")
 MAX_SIZE = 500 * 1024 * 1024
@@ -113,54 +109,3 @@ def copy_inventory(inventory, destination, fetch):
             if temp:
                 os.unlink(temp)
     return {"copied": copied, "verified_existing": skipped, "total": len(records)}
-
-
-class EmergentSource:
-    def __init__(self, origin, credential):
-        parsed = urlsplit(origin)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment or not credential:
-            raise ValueError("An HTTPS object storage origin and credential are required")
-        self.base = origin.rstrip("/") + "/objstore/api/v1/storage"
-        self.credential = credential
-        self.key = None
-
-    def fetch(self, key):
-        if not self.key:
-            with requests.post(self.base + "/init", json={"emergent_key": self.credential}, timeout=(5, 10), allow_redirects=False) as response:
-                if 300 <= response.status_code < 400:
-                    raise ValueError("Storage redirect refused")
-                response.raise_for_status()
-                self.key = response.json()["storage_key"]
-        return ObjectResponse(self.base + "/objects/" + key, self.key)
-
-
-class ObjectResponse:
-    def __init__(self, url, key):
-        self.response = requests.get(url, headers={"X-Storage-Key": key}, timeout=(5, 60), allow_redirects=False, stream=True)
-
-    def __enter__(self):
-        try:
-            if 300 <= self.response.status_code < 400:
-                raise ValueError("Storage redirect refused")
-            self.response.raise_for_status()
-            return self.response.iter_content(chunk_size=64 * 1024)
-        except BaseException:
-            self.response.close()
-            raise
-
-    def __exit__(self, *_):
-        self.response.close()
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Stage verified legacy music copies; never changes MongoDB")
-    parser.add_argument("--inventory", type=Path, required=True)
-    parser.add_argument("--destination", type=Path, required=True)
-    args = parser.parse_args()
-    inventory = json.loads(args.inventory.read_text(encoding="utf-8"))
-    source = EmergentSource(os.environ.get("INTEGRATION_PROXY_URL", "https://integrations.emergentagent.com"), os.environ.get("EMERGENT_LLM_KEY", ""))
-    print(json.dumps(copy_inventory(inventory, args.destination, source.fetch)))
-
-
-if __name__ == "__main__":
-    main()

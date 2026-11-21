@@ -1,5 +1,7 @@
 # Emergent müzik envanteri ve doğrulama planı
 
+**Tarihçe:** Uzak sağlayıcıdan indirme yaklaşımı terk edilmiştir. Güncel orijinal dosya ve insan onaylı eşleştirme yöntemi `CONTABO-ORIGINAL-MUSIC-PLAN.md` dosyasındadır; aşağıdaki indirme komutu/artırılmış akış artık uygulanmaz.
+
 Bu belge yalnızca hazırlık planıdır. Gerçek veritabanından envanter çıkarılmamış, Emergent dosyaları okunmamış veya aktarılmamıştır. Gerçek müzik aktarımı ve canlıya geçiş için ayrıca açık onay gerekir. Envanter için kullanılacak erişim ve ortam da önce doğrulanmalıdır.
 
 1. Önce geri yüklemesi ayrı ortamda sınanmış, zaman damgalı ve tutarlı bir MongoDB yedeği/anlık görüntüsü seçin. Canlıya yazamayan, yalnızca gerekli koleksiyonları okuyabilen bir kimlik kullanın; kimlik ve bağlantı adresini komut çıktısına, Git'e veya rapora yazmayın. Erişim onayı ve yetki sınırları doğrulanmadan canlı servise bağlanmayın.

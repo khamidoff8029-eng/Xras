@@ -13,6 +13,7 @@ def test_compose_keeps_database_and_backend_unpublished():
     assert "ports" not in services["backend"]
     assert set(services["web"]["ports"]) == {"80:80", "443:443"}
     assert services["backend"]["environment"]["XRAS_LOCAL_MUSIC_DIR"] == "/var/lib/xras/music"
+    assert services["backend"]["environment"]["XRAS_STORAGE_BACKEND"] == "local"
     assert all("music" not in str(volume).lower() for volume in services["web"]["volumes"])
     assert services["backend"]["restart"] == "unless-stopped"
 
@@ -30,3 +31,12 @@ def test_proxy_and_backend_are_separate_users():
     assert "root * /srv" in caddy
     assert "USER 10001:10001" in backend
     assert '"172.31.42.2"' in backend
+
+
+def test_production_local_storage_needs_no_emergent_key(tmp_path):
+    from production import validate_config
+    config = validate_config({"XRAS_ENV": "production", "MONGO_URL": "mongodb://isolated.invalid",
+                              "DB_NAME": "synthetic", "JWT_SECRET": "synthetic-local-tests-only-0123456789abcdef",
+                              "CORS_ORIGINS": "https://test.example.invalid", "XRAS_STORAGE_BACKEND": "local",
+                              "XRAS_LOCAL_MUSIC_DIR": str(tmp_path)})
+    assert config["storage_mode"] == "local"

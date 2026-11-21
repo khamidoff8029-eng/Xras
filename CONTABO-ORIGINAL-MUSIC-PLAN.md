@@ -1,0 +1,16 @@
+# Contabo yerel ses ve orijinal dosya hazırlığı
+
+Bu çalışma yalnızca testtir. Gerçek dosyalar yüklenmemiş, mevcut MongoDB kayıtları okunmamış veya değiştirilmemiştir. Gerçek aktarım, veritabanı değişiklikleri ve canlıya geçiş ayrıca açık onay gerektirir.
+
+Compose `XRAS_STORAGE_BACKEND=local` kullanır. Yeni müzik ve anonslar özel yerel depolama alanına yazılır; eski anahtarlar yalnızca `XRAS_LEGACY_MUSIC_MANIFEST` içinde doğrulanmış bir eşleşme varsa okunur. Eksik dosya için uzak sağlayıcıya istek gönderilmez. Eski sağlayıcıdan dosya indirme aracı kaldırılmıştır; mevcut sistemin diğer çalışma kipleri için eski sağlayıcı kodu hâlâ depoda yer alır ve Contabo yerel kipinde çalıştırılmaz. Tam kod temizliği ve eski dağıtımlardan ayrılma ayrıca değerlendirilmelidir.
+
+## Güvenli aktarım ve insan denetimi
+
+1. Önce yalnızca okuma yetkili, yedekten oluşturulmuş tutarlı bir MongoDB envanterinde müşteri, `tracks` ve `files` ilişkilerini, aktif kayıtları ve yol/boyut çelişkilerini inceleyin. Hiçbir kayıt otomatik değiştirilmez; 165 kaydın tamamının şarkı olduğu varsayılmaz. Envanter ve eşleştirme dosyası müşteri verisi içerir; erişim kısıtlı tutulur ve Git'e eklenmez.
+2. Kullanıcının Windows bilgisayarından dosyalar, daha önce bağımsız doğrulanmış sunucu parmak izi ve yetkili SSH anahtarıyla özel bir TEST hazırlık dizinine SFTP üzerinden aktarılabilir. Gerçek dosya aktarımı açık onaya kadar yapılmaz. Üretimde ayrı, yalnız bu dizine erişebilen SFTP hesabı ve kota kullanın; kaynakları silmeyin, istemci ve sunucu dosya özetlerini karşılaştırın.
+3. Her kayıt için yetkili bir kişi müşteri, eski `storage_path`, kaynak dosya adı, boyut ve SHA-256 değerini açıkça eşleştirir. Araç tahmini eşleştirme yapmaz. Bir dosyanın içeriği ve formatı da doğrulanır. Onaylanmayan, belirsiz veya çelişkili eşleşmeler dışarıda bırakılır.
+4. Eşleştirme JSON listesinde her satır `approved: true`, `customer_id`, `storage_path`, `source_filename`, `size`, `sha256` içerir. Kaynak adı yalnızca dosya adı olmalı, dizin geçişi içermemelidir. Üçüncü taraf dosya adlarından veya etiketten otomatik kimlik çıkarılmaz.
+5. Yalnızca insan denetiminden sonra `backend/reviewed_audio_import.py --mapping <özel-json> --source-dir <mutlak-özel-kaynak> --destination <mutlak-özel-hedef> --reviewed` çalıştırılır. Araç MongoDB'ye ve dış ağa bağlanmaz; doğrulanmış yerel kopya ve manifest üretir. Hedefteki manifest yalnızca ilgili eski yollar için kullanılabilir. Depolama ve manifest backend UID 10001 tarafından okunabilir, başka hesaplarca değiştirilemez olmalıdır.
+6. Her yeniden denemede mevcut kopyanın boyutu ve özeti doğrulanır; eksik ve bozuk dosyalar otomatik eşleştirilmez. Manifest yedeği ve yerel ses verileri, MongoDB yedeğiyle birlikte şifreli ve sunucu dışı saklanmalı, ayrı ortamda geri yükleme provası yapılmalıdır.
+
+Yeni yerel müzik/anonslar ve manifestte açıkça eşleştirilmiş eski nesneler, mevcut referans denetimi ve gecikmeli GC kurallarıyla silinebilir. GC operatörce ayrıca etkinleştirilir; manifestte bulunmayan eski nesneler güvenli biçimde reddedilir. Manifest düzenleme ve aktarım işlemleri GC ile aynı anda çalıştırılmamalıdır; çoklu backend süreçleri ve geri yükleme ayrıca doğrulanmalıdır. Tüm eski dosyalar doğrulanmadan veya canlı kabul ve geri dönüş provası yapılmadan eski sistem kapatılmamalıdır.

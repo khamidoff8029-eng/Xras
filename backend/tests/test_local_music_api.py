@@ -16,6 +16,7 @@ class LocalMusicApiTests(unittest.IsolatedAsyncioTestCase):
         self.db = Database()
         self.patchers = [patch.object(server, "db", self.db),
                          patch.dict(server.os.environ, {"XRAS_LOCAL_MUSIC_DIR": str(Path(self.folder.name).resolve()),
+                                                       "XRAS_STORAGE_BACKEND": "local",
                                                        "JWT_SECRET": "synthetic-local-tests-only-0123456789abcdef"})]
         for patcher in self.patchers:
             patcher.start()
@@ -50,6 +51,54 @@ class LocalMusicApiTests(unittest.IsolatedAsyncioTestCase):
         await self.db.devices.update_one({"id": "own-device"}, {"$set": {"activated": False}})
         revoked = await self.http.get("/api/audio/track/" + track["id"], headers={"X-Device-Key": "own-key"})
         self.assertEqual(revoked.status_code, 401)
+
+    async def test_announcement_upload_and_device_download_stay_local(self):
+        audio = wav_bytes()
+        await self.db.announcements.insert_one({"id": "announce", "customer_id": "own", "active": True})
+        with patch.object(server.requests, "post", side_effect=AssertionError("network must not be called")):
+            response = await self.http.post("/api/announcements/announce/audio", files={"file": ("test.wav", audio, "audio/wav")})
+            self.assertEqual(response.status_code, 200, response.text)
+            doc = await self.db.announcements.find_one({"id": "announce"})
+            self.assertTrue(doc["storage_path"].startswith("xras/audio/__local_music_v1__/own/"))
+            result = await self.http.get("/api/audio/announcement/announce", headers={"X-Device-Key": "own-key"})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.content, audio)
+            denied = await self.http.get("/api/audio/announcement/announce", headers={"X-Device-Key": "other-key"})
+            self.assertEqual(denied.status_code, 404)
+
+    async def test_unknown_legacy_object_does_not_contact_provider(self):
+        key = "xras/audio/own/unmatched.wav"
+        await self.db.tracks.insert_one({"id": "missing", "customer_id": "own", "storage_path": key})
+        await self.db.files.insert_one({"owner_type": "track", "owner_id": "missing", "customer_id": "own", "storage_path": key, "is_deleted": False})
+        with patch.object(server.requests, "get", side_effect=AssertionError("network must not be called")), \
+             patch.object(server.requests, "post", side_effect=AssertionError("network must not be called")):
+            result = await self.http.get("/api/audio/track/missing", headers={"X-Device-Key": "own-key"})
+            self.assertEqual(result.status_code, 404)
+
+    async def test_local_initialization_does_not_need_remote_credentials(self):
+        with patch.object(server.requests, "post", side_effect=AssertionError("network must not be called")):
+            self.assertEqual(server.init_storage(True), "local")
+
+    async def test_local_mode_never_writes_or_deletes_unmapped_remote_objects(self):
+        from fastapi import HTTPException
+        with patch.object(server.requests, "put", side_effect=AssertionError("network must not be called")), \
+             patch.object(server.requests, "delete", side_effect=AssertionError("network must not be called")):
+            with self.assertRaises(HTTPException):
+                server.put_object("xras/audio/own/unknown.wav", b"sample", "audio/wav")
+            with self.assertRaises(ValueError):
+                server.delete_object("xras/audio/own/unknown.wav")
+
+    async def test_delete_track_marks_file_retired_and_local_gc_removes_it(self):
+        from datetime import datetime, timedelta, timezone
+        response = await self.http.post("/api/tracks/upload", files={"file": ("test.wav", wav_bytes(), "audio/wav")})
+        self.assertEqual(response.status_code, 201, response.text)
+        track = response.json()
+        deleted = await self.http.delete("/api/tracks/" + track["id"])
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        with patch.object(server.requests, "delete", side_effect=AssertionError("network must not be called")):
+            result = await server.run_storage_gc(execute=True, provider_delete_confirmed=True, now=datetime.now(timezone.utc) + timedelta(days=2))
+            self.assertEqual(result["deleted"], 1)
+        self.assertFalse(server.local_music_storage.location(track["storage_path"])[1].exists())
 
     async def test_migrated_legacy_key_streams_without_remote_or_database_rewrite(self):
         from contextlib import contextmanager

@@ -25,6 +25,7 @@ services:
       - ${XRAS_BACKEND_ENV_FILE:?Set the path to a private backend env file}
     environment:
       XRAS_ENV: production
+      XRAS_STORAGE_BACKEND: local
       XRAS_LOCAL_MUSIC_DIR: /var/lib/xras/music
     volumes:
       - ${XRAS_MUSIC_DIR:?Set an existing private directory}:/var/lib/xras/music

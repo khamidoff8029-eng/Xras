@@ -105,6 +105,13 @@ _storage_init_lock = threading.RLock()
 def init_storage(force: bool = False):
     global storage_key
     with _storage_init_lock:
+        if os.environ.get("XRAS_STORAGE_BACKEND") == "local":
+            from pathlib import Path
+            root = Path(os.environ.get("XRAS_LOCAL_MUSIC_DIR", ""))
+            if not root.is_absolute() or root.is_symlink() or not root.is_dir() or not os.access(str(root), os.R_OK | os.W_OK):
+                raise RuntimeError("Local audio storage is unavailable")
+            storage_key = "local"
+            return storage_key
         if storage_key and not force:
             return storage_key
         resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_KEY}, timeout=(5, 10), allow_redirects=False)
@@ -124,6 +131,8 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
     validate_storage_path(path)
     if local_music_storage.is_local(path):
         return local_music_storage.put(path, BytesIO(data), len(data))
+    if os.environ.get("XRAS_STORAGE_BACKEND") == "local":
+        raise HTTPException(400, "Invalid local audio object")
     key = init_storage()
     resp = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key, "Content-Type": content_type}, data=data, timeout=(5, 120), allow_redirects=False)
     reject_storage_redirect(resp)
@@ -138,6 +147,8 @@ def put_object_stream(path, file_obj, content_type, size):
     validate_storage_path(path)
     if local_music_storage.is_local(path):
         return local_music_storage.put(path, file_obj, size)
+    if os.environ.get("XRAS_STORAGE_BACKEND") == "local":
+        raise HTTPException(400, "Invalid local audio object")
     key = init_storage()
 
     headers = {
@@ -173,6 +184,8 @@ def get_object(path: str):
     mirrored = legacy_music_mirror.open_verified(path, AUDIO_MIME)
     if mirrored:
         return mirrored
+    if os.environ.get("XRAS_STORAGE_BACKEND") == "local":
+        raise HTTPException(status_code=404, detail="Local audio object is unavailable")
     key = init_storage()
     resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=(5, 60), allow_redirects=False, stream=True)
     if resp.status_code == 404:
@@ -216,6 +229,8 @@ def delete_object(path: str):
     validate_storage_path(path)
     if local_music_storage.is_local(path):
         return local_music_storage.delete(path)
+    if os.environ.get("XRAS_STORAGE_BACKEND") == "local":
+        return legacy_music_mirror.delete_local(path)
     key = init_storage()
     resp = requests.delete(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key},
                            timeout=(5, 60), allow_redirects=False)
@@ -343,7 +358,7 @@ async def save_audio_upload(file: UploadFile, customer_id: str, owner_type: str,
                 detected = await run_in_threadpool(inspect_large_audio_file, file.file, name, ext, size)
             except Exception:
                 raise HTTPException(400, "Geçersiz veya doğrulama sınırını aşan ses dosyası") from None
-    local = is_track and os.environ.get("XRAS_LOCAL_MUSIC_DIR")
+    local = os.environ.get("XRAS_STORAGE_BACKEND") == "local" or (is_track and os.environ.get("XRAS_LOCAL_MUSIC_DIR"))
     namespace = "__local_music_v1__/" if local else ""
     path = f"{APP_NAME}/audio/{namespace}{customer_id}/{uuid.uuid4().hex}.{ext}"
     validate_storage_path(path)

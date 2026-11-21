@@ -1,6 +1,6 @@
 # Contabo: yerel müzik ve Docker hazırlığı
 
-Bu çalışma pilot 0.14.2 `277429d` tabanlıdır. Namaz özelliği dalını içermez ve onun yerine geçmez. Canlıya uygulanmış veya üretim kullanımı için doğrulanmış değildir.
+Bu çalışma pilot 0.14.2 `277429d` tabanlıdır. Namaz özelliği dalını içermez ve onun yerine geçmez. Canlıya uygulanmış veya üretim kullanımı için doğrulanmış değildir. Güncel Emergent kullanmayan Contabo yerel kip ve orijinal dosya planı için `CONTABO-ORIGINAL-MUSIC-PLAN.md` geçerlidir; aşağıdaki eski sağlayıcı geçiş açıklamaları önceki yaklaşımın tarihçesidir.
 
 ## Depolama ve aktarım
 
@@ -24,7 +24,9 @@ HTTPS, Caddy tarafından sağlanır. Gerçek bir DNS adı, ulaşılabilir 80/443
 4. `XRAS_HOST`, `XRAS_PUBLIC_ORIGIN`, `XRAS_BACKEND_ENV_FILE`, `XRAS_MUSIC_DIR` değişkenlerini sağlayın. Origin, DNS adı ve CORS aynı test alanını göstermelidir. `docker compose -f compose.contabo.yml config --quiet` ile yapılandırmayı doğrulayın; gerçek sırları terminale dökmeyin.
 5. Önce imaj derleme, testler, yükleme/indirme, yetkisiz müşteri erişimi, Player bağlantısı ve geri yükleme provasını izole ortamda tamamlayın. Bu belge sunucuya dağıtım onayı değildir.
 
-## Eski müziklerin doğrulanmış kopyası
+## Tarihçe: eski sağlayıcıdan kopyalama yaklaşımı
+
+Bu bölüm geçmiş tasarımı anlatır. `music_migration.py` uzak indirme komutu artık mevcut değildir; kullanılacak yöntem `CONTABO-ORIGINAL-MUSIC-PLAN.md` ve `reviewed_audio_import.py` dosyalarında tanımlıdır.
 
 `backend/music_migration.py` yalnızca açıkça verilen envanterdeki eski müzikleri bir hazırlık dizinine kopyalar; MongoDB'ye bağlanmaz veya kayıt değiştirmez. Girdi, güvenilir ve yalnız okunur bir veritabanı **anlık görüntüsünden** hazırlanmış JSON dizisidir. Her satır `customer_id`, `storage_path`, `size` içermelidir; yalnızca etkin müzik nesneleri seçilmeli, `tracks` ve silinmemiş `files` kayıtlarının müşteri, nesne yolu ve boyutu eşleştirilmelidir. Aşağıdaki yalnızca sentetik biçim örneğidir:
 
