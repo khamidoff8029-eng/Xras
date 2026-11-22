@@ -33,6 +33,14 @@ def test_proxy_and_backend_are_separate_users():
     assert '"172.31.42.2"' in backend
 
 
+def test_container_base_images_are_digest_pinned():
+    for filename, count in (("Dockerfile.backend", 1), ("Dockerfile.web", 2)):
+        text = (ROOT / filename).read_text(encoding="utf-8")
+        images = re.findall(r"(?m)^FROM\s+([^\s]+)", text)
+        assert len(images) == count
+        assert all(re.search(r"@sha256:[0-9a-f]{64}$", image) for image in images)
+
+
 def test_production_local_storage_needs_no_emergent_key(tmp_path):
     from production import validate_config
     config = validate_config({"XRAS_ENV": "production", "MONGO_URL": "mongodb://isolated.invalid",

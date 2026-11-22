@@ -1,4 +1,4 @@
-FROM node:24.20.0 AS build
+FROM node:24.20.0@sha256:be23f54a88d34e8824c741b19b91064094f92c1c97b194144bfc8b50d67258e2 AS build
 WORKDIR /src
 COPY frontend/package*.json ./
 RUN npm ci --ignore-scripts
@@ -6,6 +6,6 @@ COPY frontend/ ./
 ARG REACT_APP_BACKEND_URL
 RUN npm run build
 
-FROM caddy:2
+FROM caddy:2@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
 COPY --from=build /src/build /srv
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
